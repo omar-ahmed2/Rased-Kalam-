@@ -1,0 +1,578 @@
+import React, { useState, useRef, useEffect } from "react";
+import {
+  Mic,
+  Square,
+  Send,
+  Loader2,
+  AlertCircle,
+  CheckCircle2,
+  Edit3,
+  Check,
+  X,
+  Zap,
+} from "lucide-react";
+import { localTextParser } from "../utils/localProcessor";
+import { playMicToggle } from "../utils/soundEffects";
+
+interface AudioRecorderProps {
+  players: string[];
+  onEventsProcessed: (
+    events: any[],
+    transcription: string,
+    unmatchedName?: string,
+    success?: boolean
+  ) => void;
+  activeMatch: boolean;
+  isOnline: boolean;
+  onQueueOfflineEvent: (
+    type: "audio" | "text",
+    data: { text?: string; audioBase64?: string; mimeType?: string }
+  ) => void;
+  textAccent?: string;
+  bgAccent?: string;
+  hoverAccent?: string;
+  badgeColor?: string;
+  badgeLight?: string;
+  iconColor?: string;
+  inputFocus?: string;
+  buttonShadow?: string;
+}
+
+const WAVE_BAR_DELAYS = [
+  "0ms", "120ms", "240ms", "80ms", "300ms", "160ms",
+  "40ms", "200ms", "280ms", "100ms", "220ms", "60ms",
+];
+
+const QUICK_SAMPLE_PHRASES = [
+  "صلاح جاب جون",
+  "مرموش أسيست",
+  "بونو صد كورة",
+];
+
+export default function AudioRecorder({
+  players,
+  onEventsProcessed,
+  activeMatch,
+  isOnline,
+  onQueueOfflineEvent,
+}: AudioRecorderProps) {
+  const hasSpeechSupport =
+    typeof window !== "undefined" &&
+    Boolean((window as any).SpeechRecognition || (window as any).webkitSpeechRecognition);
+
+  const [isRecording, setIsRecording] = useState(false);
+  const [activeOperations, setActiveOperations] = useState(0);
+  const [error, setError] = useState<string | null>(null);
+  const [manualText, setManualText] = useState("");
+  const [liveTranscript, setLiveTranscript] = useState("");
+  const [lastTranscript, setLastTranscript] = useState<string | null>(null);
+  const [lastEvents, setLastEvents] = useState<Array<{ player: string; explanation: string }>>([]);
+  const [lastStatus, setLastStatus] = useState<"success" | "warning" | "error" | null>(null);
+
+  const [isEditingLast, setIsEditingLast] = useState(false);
+  const [editedTranscript, setEditedTranscript] = useState("");
+
+  const speechRecognitionRef = useRef<any>(null);
+  const isRecordingRef = useRef<boolean>(false);
+  const accumulatedFinalRef = useRef<string>("");
+  const interimRef = useRef<string>("");
+  const speechTranscriptRef = useRef<string>("");
+  const speechSubmitDoneRef = useRef<boolean>(false);
+  const stopFlushTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      isRecordingRef.current = false;
+      if (stopFlushTimerRef.current) {
+        clearTimeout(stopFlushTimerRef.current);
+      }
+      stopSpeechRecognition();
+    };
+  }, []);
+
+  const stopSpeechRecognition = () => {
+    if (speechRecognitionRef.current) {
+      try {
+        speechRecognitionRef.current.onend = null;
+        speechRecognitionRef.current.onerror = null;
+        speechRecognitionRef.current.stop();
+      } catch {
+        // ignore already stopped
+      }
+      speechRecognitionRef.current = null;
+    }
+  };
+
+  const flushCapturedSpeech = () => {
+    if (speechSubmitDoneRef.current) return;
+    speechSubmitDoneRef.current = true;
+    if (stopFlushTimerRef.current) {
+      clearTimeout(stopFlushTimerRef.current);
+      stopFlushTimerRef.current = null;
+    }
+
+    const captured = speechTranscriptRef.current.trim();
+    setLiveTranscript("");
+    if (captured) {
+      submitTextToAi(captured);
+    } else {
+      setLastStatus("warning");
+      setError("لم يتم التقاط كلام واضح. تحدّث بالقرب من الميكروفون أو اكتب الحدث في المربع بالأسفل.");
+    }
+  };
+
+  const startRecording = () => {
+    setError(null);
+    setIsEditingLast(false);
+    accumulatedFinalRef.current = "";
+    interimRef.current = "";
+    speechTranscriptRef.current = "";
+    speechSubmitDoneRef.current = false;
+    setLiveTranscript("");
+
+    const SpeechRecognitionClass =
+      (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+
+    if (!SpeechRecognitionClass) {
+      setError("المتصفح الحالي لا يدعم التحويل الفوري من صوت لنص. استخدم مربع الكتابة المباشر بالأسفل أو متصفح Chrome.");
+      return;
+    }
+
+    try {
+      const rec = new SpeechRecognitionClass();
+      rec.lang = "ar-EG";
+      rec.continuous = true;
+      rec.interimResults = true;
+      rec.maxAlternatives = 1;
+
+      rec.onresult = (event: any) => {
+        let currentInterim = "";
+        for (let i = event.resultIndex; i < event.results.length; i++) {
+          const piece = event.results[i]?.[0]?.transcript || "";
+          if (event.results[i].isFinal) {
+            if (piece.trim()) {
+              accumulatedFinalRef.current = `${accumulatedFinalRef.current} ${piece.trim()}`.trim();
+            }
+          } else {
+            currentInterim += piece;
+          }
+        }
+        interimRef.current = currentInterim.trim();
+        const combined = `${accumulatedFinalRef.current} ${interimRef.current}`.trim();
+        speechTranscriptRef.current = combined;
+        setLiveTranscript(combined);
+      };
+
+      rec.onerror = (ev: any) => {
+        const code = ev?.error;
+        if (code === "no-speech" || code === "aborted") return;
+
+        console.warn("[SpeechRecognition] error:", code);
+        isRecordingRef.current = false;
+        setIsRecording(false);
+        stopSpeechRecognition();
+
+        if (code === "not-allowed" || code === "service-not-allowed") {
+          setError("يرجى السماح بالوصول للميكروفون من إعدادات المتصفح.");
+        } else if (code === "network") {
+          setError("تعذر الاتصال بخدمة التعرف الفوري للصوت. يمكنك كتابة الحدث مباشرة بالأسفل وسيتم تحليله فوراً.");
+        } else {
+          setError("تعذر تشغيل التحويل الفوري للصوت. جرّب التحدث مجدداً أو اكتب الحدث بالأسفل.");
+        }
+      };
+
+      rec.onend = () => {
+        if (isRecordingRef.current && speechRecognitionRef.current === rec) {
+          if (interimRef.current) {
+            accumulatedFinalRef.current = `${accumulatedFinalRef.current} ${interimRef.current}`.trim();
+            interimRef.current = "";
+            speechTranscriptRef.current = accumulatedFinalRef.current;
+          }
+          try {
+            rec.start();
+          } catch {
+            // ignore InvalidStateError
+          }
+        } else if (!isRecordingRef.current && !speechSubmitDoneRef.current) {
+          flushCapturedSpeech();
+        }
+      };
+
+      isRecordingRef.current = true;
+      speechSubmitDoneRef.current = false;
+      speechRecognitionRef.current = rec;
+      setIsRecording(true);
+      playMicToggle(true);
+      rec.start();
+
+      if (navigator.vibrate) {
+        navigator.vibrate(35);
+      }
+    } catch (err) {
+      console.warn("[AudioRecorder] Speech init failed:", err);
+      isRecordingRef.current = false;
+      setIsRecording(false);
+      setError("تعذر تشغيل الميكروفون الفوري. اكتب الحدث في المربع بالأسفل.");
+    }
+  };
+
+  const stopRecording = () => {
+    isRecordingRef.current = false;
+    setIsRecording(false);
+    playMicToggle(false);
+
+    if (speechRecognitionRef.current) {
+      try {
+        speechRecognitionRef.current.stop();
+      } catch {
+        // ignore
+      }
+    }
+
+    stopFlushTimerRef.current = setTimeout(() => {
+      speechRecognitionRef.current = null;
+      flushCapturedSpeech();
+    }, 180);
+
+    if (navigator.vibrate) {
+      navigator.vibrate(50);
+    }
+  };
+
+  const fetchWithTimeout = async (url: string, options: RequestInit, timeoutMs = 5000) => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      return await fetch(url, { ...options, signal: controller.signal });
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+
+  const submitTextToAi = async (textVal: string) => {
+    const cleaned = textVal.trim();
+    if (!cleaned) return;
+
+    setActiveOperations((prev) => prev + 1);
+    setError(null);
+
+    try {
+      if (isOnline) {
+        const response = await fetchWithTimeout(
+          "/api/process-text",
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ text: cleaned, players }),
+          },
+          5500
+        );
+
+        if (response.ok) {
+          const result = await response.json();
+          processAiResult({
+            ...result,
+            transcription: result.transcription || cleaned,
+          });
+          return;
+        }
+      } else {
+        onQueueOfflineEvent("text", { text: cleaned });
+      }
+
+      const localRes = localTextParser(cleaned, players);
+      processAiResult(localRes);
+    } catch {
+      const localRes = localTextParser(cleaned, players);
+      processAiResult(localRes);
+    } finally {
+      setActiveOperations((prev) => Math.max(0, prev - 1));
+    }
+  };
+
+  const handleSendText = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!manualText.trim()) return;
+    const textVal = manualText.trim();
+    setManualText("");
+    await submitTextToAi(textVal);
+  };
+
+  const handleSaveEditedTranscript = async () => {
+    if (!editedTranscript.trim()) return;
+    const nextText = editedTranscript.trim();
+    setIsEditingLast(false);
+    await submitTextToAi(nextText);
+  };
+
+  const processAiResult = (result: any) => {
+    const transcriptText = (result?.transcription || "").trim();
+    if (transcriptText) {
+      setLastTranscript(transcriptText);
+      setEditedTranscript(transcriptText);
+    }
+
+    if (result?.success && Array.isArray(result.events) && result.events.length > 0) {
+      onEventsProcessed(result.events, transcriptText, result.unmatchedName, true);
+      setLastEvents(
+        result.events.map((ev: any) => ({
+          player: ev.player,
+          explanation: ev.explanation,
+        }))
+      );
+      setLastStatus("success");
+      setError(null);
+      if (navigator.vibrate) {
+        navigator.vibrate([45, 35, 45]);
+      }
+    } else {
+      setLastEvents([]);
+      setLastStatus("warning");
+      onEventsProcessed([], transcriptText, result?.unmatchedName || "", false);
+      if (result?.unmatchedName) {
+        setError(
+          `تم سماع "${transcriptText || result.unmatchedName}" — لم أجد لاعباً بهذا الاسم في التشكيلة. تأكد من الاسم أو عدّله.`
+        );
+      } else {
+        setError("تم سماع الكلام، لكن يرجى ذكر اسم اللاعب مع الحدث (مثال: صلاح جاب جون).");
+      }
+    }
+  };
+
+  if (!activeMatch) return null;
+
+  return (
+    <section
+      className="w-full bg-white border-2 border-slate-200 rounded-3xl p-4 sm:p-6"
+      id="audio-recorder-module"
+      style={{ direction: "rtl" }}
+    >
+      {/* Header */}
+      <div className="flex flex-wrap items-center justify-between gap-3 pb-4 mb-4 border-b-2 border-slate-100">
+        <div>
+          <div className="flex items-center gap-2 text-[#16A34A] text-xs font-black mb-1">
+            <Zap className="w-3.5 h-3.5 shrink-0" />
+            <span>تحويل فوري صوت لنص + توزيع ذكي بالجدول</span>
+          </div>
+          <h3 className="text-base sm:text-lg font-black text-slate-900">
+            الرصد الصوتي المباشر
+          </h3>
+          <p className="text-xs font-medium text-slate-500 mt-0.5">
+            اتكلم بالمصري: &quot;صلاح جاب جون ومرموش أسيست&quot; — يتحوّل لنص ويتسجل في الجدول فوراً
+          </p>
+        </div>
+
+        <div className="bg-[#DCFCE7] border-2 border-[#4ADE80] text-[#052E16] px-3 py-1.5 rounded-xl text-xs font-black shrink-0">
+          {hasSpeechSupport ? "وضع التحويل الفوري نشط" : "الكتابة السريعة نشطة"}
+        </div>
+      </div>
+
+      {/* Main Single-Tap Instant Voice Trigger */}
+      <div className="flex flex-col items-center py-5 rounded-3xl bg-[#F3F4F8] border-2 border-slate-200/80 px-4">
+        <button
+          type="button"
+          id="voice-mic-trigger"
+          disabled={!hasSpeechSupport}
+          onClick={isRecording ? stopRecording : startRecording}
+          className={`w-20 h-20 sm:w-24 sm:h-24 rounded-3xl flex items-center justify-center transition-all cursor-pointer active:scale-95 disabled:opacity-50 disabled:cursor-not-allowed ${
+            isRecording
+              ? "bg-red-600 hover:bg-red-700 text-white ring-4 ring-red-200"
+              : "bg-[#16A34A] hover:bg-[#15803D] text-white ring-4 ring-[#BBF7D0]"
+          }`}
+          aria-label={isRecording ? "إيقاف الاستماع" : "بدء التحدث الفوري"}
+        >
+          {isRecording ? (
+            <Square className="w-8 h-8 fill-white" />
+          ) : (
+            <Mic className="w-9 h-9" />
+          )}
+        </button>
+
+        <div className="mt-3 text-center">
+          {isRecording ? (
+            <span className="text-sm font-black text-red-600">
+              جاري الاستماع الآن... اضغط للإيقاف والتوزيع في الجدول
+            </span>
+          ) : activeOperations > 0 ? (
+            <span className="inline-flex items-center gap-2 text-sm font-black text-[#15803D]">
+              <Loader2 className="w-4 h-4 animate-spin" />
+              <span>جاري تقسيم الكلام وتحديث الجدول...</span>
+            </span>
+          ) : (
+            <span className="text-sm font-black text-slate-800">
+              {hasSpeechSupport
+                ? "اضغط وتحدث فوراً — يتحول لنص ويتحلل"
+                : "اكتب الحدث بالأسفل وسيتم تحليله فوراً"}
+            </span>
+          )}
+        </div>
+
+        {/* GPU-Composited CSS-Only Wave */}
+        {isRecording && (
+          <div
+            className="flex items-end justify-center gap-1.5 h-8 w-full max-w-xs mt-3"
+            id="sound-wave-columns"
+          >
+            {WAVE_BAR_DELAYS.map((delay, idx) => (
+              <div
+                key={idx}
+                className="w-1.5 h-7 rounded-full bg-[#16A34A] rased-wave-bar"
+                style={{ animationDelay: delay }}
+              />
+            ))}
+          </div>
+        )}
+
+        {/* Live Arabic Speech Box while recording */}
+        {isRecording && (
+          <div className="w-full mt-4 bg-[#EDE9FE] border-2 border-[#A78BFA] rounded-2xl p-3.5 text-right">
+            <div className="text-[11px] font-black text-[#4C1D95] mb-1">
+              الكلام المكتوب لحظياً
+            </div>
+            <p className="text-sm sm:text-base font-black text-slate-900 min-h-[1.5rem]">
+              {liveTranscript || "تحدث الآن وسيُكتب كلامك هنا مباشرة..."}
+            </p>
+          </div>
+        )}
+      </div>
+
+      {/* Inline Manual Text Input */}
+      <form
+        onSubmit={handleSendText}
+        className="mt-4 flex items-center gap-2"
+        id="manual-ai-form"
+      >
+        <input
+          type="text"
+          id="manual-text-input"
+          value={manualText}
+          onChange={(e) => setManualText(e.target.value)}
+          placeholder="أو اكتب الحدث (مثال: صلاح جاب جون ومرموش أسيست)..."
+          className="flex-1 min-w-0 min-h-[46px] bg-[#F3F4F8] border-2 border-slate-200 focus:border-[#16A34A] focus:bg-white rounded-2xl px-3.5 py-2.5 text-sm font-bold text-slate-900 placeholder:text-slate-400 focus:outline-none transition-colors"
+        />
+        <button
+          type="submit"
+          id="manual-submit-button"
+          disabled={!manualText.trim() || activeOperations > 0}
+          className="min-h-[46px] bg-[#0F172A] hover:bg-slate-800 disabled:bg-slate-200 disabled:text-slate-400 text-white font-black text-xs sm:text-sm px-4 py-2.5 rounded-2xl flex items-center gap-1.5 transition-colors cursor-pointer shrink-0 whitespace-nowrap"
+        >
+          {activeOperations > 0 ? (
+            <Loader2 className="w-4 h-4 animate-spin" />
+          ) : (
+            <Send className="w-4 h-4" />
+          )}
+          <span>تحليل وتسجيل</span>
+        </button>
+      </form>
+
+      {/* Subtle Quick Hint Strip */}
+      <div className="mt-2.5 flex flex-wrap items-center gap-2 text-[11px] text-slate-500 font-bold">
+        <span>أمثلة سريعة:</span>
+        {QUICK_SAMPLE_PHRASES.map((phrase) => (
+          <button
+            key={phrase}
+            type="button"
+            onClick={() => setManualText(phrase)}
+            className="px-2.5 py-1 rounded-lg bg-[#F3F4F8] hover:bg-[#DCFCE7] hover:text-[#052E16] border border-slate-200 transition-colors cursor-pointer"
+          >
+            {phrase}
+          </button>
+        ))}
+      </div>
+
+      {/* Recognized Speech & Registered Event Result Panel */}
+      {(lastTranscript || error) && (
+        <div
+          className="mt-4 pt-4 border-t-2 border-slate-100 space-y-2.5"
+          id="recording-feedback-panel"
+        >
+          {lastTranscript && (
+            <div
+              className={`rounded-2xl p-3.5 border-2 ${
+                lastStatus === "success"
+                  ? "bg-[#DCFCE7] border-[#4ADE80]"
+                  : lastStatus === "warning"
+                  ? "bg-[#FEF08A] border-[#FACC15]"
+                  : "bg-slate-50 border-slate-200"
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2 mb-1.5">
+                <span className="text-xs font-black text-slate-800 flex items-center gap-1.5">
+                  {lastStatus === "success" && (
+                    <CheckCircle2 className="w-4 h-4 text-[#15803D] shrink-0" />
+                  )}
+                  <span>النص الملتقط:</span>
+                </span>
+
+                {!isEditingLast && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditedTranscript(lastTranscript);
+                      setIsEditingLast(true);
+                    }}
+                    className="text-xs font-black text-slate-700 hover:text-[#15803D] flex items-center gap-1 cursor-pointer"
+                  >
+                    <Edit3 className="w-3.5 h-3.5" />
+                    <span>تعديل وإعادة التحليل</span>
+                  </button>
+                )}
+              </div>
+
+              {isEditingLast ? (
+                <div className="flex items-center gap-2 mt-1">
+                  <input
+                    type="text"
+                    value={editedTranscript}
+                    onChange={(e) => setEditedTranscript(e.target.value)}
+                    className="flex-1 min-w-0 bg-white border-2 border-slate-300 focus:border-[#16A34A] rounded-xl px-3 py-1.5 text-sm font-bold text-slate-900 focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleSaveEditedTranscript}
+                    className="bg-[#16A34A] hover:bg-[#15803D] text-white p-2 rounded-xl cursor-pointer"
+                    title="إعادة التسجيل"
+                  >
+                    <Check className="w-4 h-4" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setIsEditingLast(false)}
+                    className="bg-white border-2 border-slate-200 text-slate-600 hover:text-slate-900 p-2 rounded-xl cursor-pointer"
+                    title="إلغاء"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+              ) : (
+                <p className="text-sm sm:text-base font-black text-slate-950">
+                  &quot;{lastTranscript}&quot;
+                </p>
+              )}
+
+              {lastEvents.length > 0 && (
+                <div className="mt-2.5 pt-2 border-t border-black/10 flex flex-wrap gap-2">
+                  {lastEvents.map((ev, idx) => (
+                    <span
+                      key={idx}
+                      className="text-xs font-black text-[#052E16] bg-white border border-[#4ADE80] px-2.5 py-1 rounded-xl"
+                    >
+                      {ev.explanation}
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          {error && (
+            <div className="p-3 bg-[#FFE4E6] border-2 border-[#FDA4AF] text-rose-950 rounded-2xl text-xs sm:text-sm font-bold flex items-start gap-2">
+              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-rose-700" />
+              <span>{error}</span>
+            </div>
+          )}
+        </div>
+      )}
+    </section>
+  );
+}

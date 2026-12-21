@@ -1,0 +1,10 @@
+{
+  "name": "Remix Remix: el-kawera",
+  "description": "AI-powered voice voice⚽ Football match statistics generator and analyzer.",
+  "requestFramePermissions": [
+    "microphone"
+  ],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
