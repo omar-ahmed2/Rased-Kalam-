@@ -56,6 +56,7 @@ export default function AudioRecorder({
   activeMatch,
   isOnline,
   onQueueOfflineEvent,
+  onRecordingStart,
 }: AudioRecorderProps) {
   const hasSpeechSupport =
     typeof window !== "undefined" &&
