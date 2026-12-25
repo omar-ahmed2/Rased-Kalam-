@@ -38,6 +38,7 @@ export default function StatsTable({
 
   // Auto-open the card of whichever player just had a stat recorded (buttons, voice or AI),
   // and keep only one card open at a time.
+  // Never move the page: whoever is recording stays where they are.
   useEffect(() => {
     const sums: Record<string, number> = {};
     players.forEach((p) => {
@@ -52,10 +53,6 @@ export default function StatsTable({
     });
     if (!changedId) return;
     setOpenPlayerId(changedId);
-    const el = document.getElementById(`player-card-${changedId}`);
-    if (el && typeof el.scrollIntoView === "function") {
-      el.scrollIntoView({ block: "nearest", behavior: "smooth" });
-    }
   }, [players]);
 
   // A new recording started: close whatever card was open so the next stat opens cleanly.
