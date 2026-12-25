@@ -732,6 +732,16 @@ export default function App() {
     };
   };
 
+  // Undo the events a logged sentence produced (from the capture log in the recorder).
+  const handleUndoCaptureEvents = (events: Array<{ player: string; stat: string; change: number }>) => {
+    (events || []).forEach((ev) => {
+      const target =
+        playersA.find((p) => p.name === ev.player) || playersB.find((p) => p.name === ev.player);
+      if (!target) return;
+      handleUpdateStat(target.id, ev.stat as keyof PlayerStats, -(ev.change || 1));
+    });
+  };
+
   const handleUpdateStat = (playerId: string, stat: keyof PlayerStats, change: number) => {
     const inA = playersA.some((p) => p.id === playerId);
     const targetRoster = inA ? playersA : playersB;
@@ -2306,6 +2316,7 @@ ${normalized.adviceB ? `**نقطة القوة:** ${normalized.adviceB.strength}\
                         isOnline={isOnline}
                         onQueueOfflineEvent={handleQueueEvent}
                         onRecordingStart={() => setStatsCollapseSignal((n) => n + 1)}
+                        onUndoEvents={handleUndoCaptureEvents}
                       />
 
                       <StatsTable
