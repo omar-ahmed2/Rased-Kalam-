@@ -1,7 +1,7 @@
 // راصد — shared server logic (works in the local Express dev server and in
 // Vercel serverless functions). All AI work goes through SovereignEG.
 
-import { chatCompletion, getSovereignConfig } from "./sovereign";
+import { chatCompletion, geminiChatCompletion, getGeminiConfig, getSovereignConfig } from "./sovereign";
 import {
   cleanAndParseJson,
   localGenerateMatchInsightsDual,
@@ -34,16 +34,30 @@ ${DIALECT_GUIDE}
 - "player" لازم تكون نسخة حرفية من قائمة اللاعبين المسجلة.
 - جملة فيها أكتر من لقطة = أكثر من عنصر في "events".
 - "فلان جاب جون من أسيست علان" = عنصر goals لفلان + عنصر assists لعلان.
-- لو مفيش أي لاعب من القائمة اتذكر: "success": false و"events": [] والاسم المسمع في "unmatchedName".`;
+- لو مفيش أي لاعب من القائمة اتذكر: "success": false و"events": [] والاسم المسمع في "unmatchedName".
+- المعلق بيقول أرقام اللاعبين كتير بدل أسمائهم: "رقم ٥ جاب جون"، "أسيست رقم اتنين"، "رقم ٣ ورقم ٤ بينهم تمريرة".
+  * كل لاعب في القائمة له رقم مكتوب جانب اسمه. أي إشارة لرقم لازم تتحول للاعب صاحب الرقم ده من القائمة، وتكتب في "player" اسمه النهائي مش الرقم.
+  * الأرقام ممكن تكون مكتوبة (5) أو عربية-هندية (٥) أو منطوقة بالحروف: واحد، اتنين، تلاتة، أربعة، خمسة، ستة، سبعة، تمانية، تسعة، عشرة، حداشر، اتناشر، تلاتاشر، أربعتاشر (وكذلك: الأول، التاني، التالت...).
+  * لو الرقم مش موجود في القائمة (أكبر من آخر رقم فيها) متخترعش لاعب ومتسجلش الحدث؛ ضيفه في "unmatchedName" ولو مفيش أي حدث صالح خلي "success": false.
+  * "رقم ٣ ورقم ٤ بينهم تمريرة" = لاعب ٣ صنع أسيست للاعب ٤: عنصر assists للاعب ٣ + عنصر goals للاعب ٤.`;
 
-function buildEventsUserPrompt(spokenText: string, players: string[]): string {
-  return `قائمة اللاعبين المسجلين في المباراة (اختر الأسماء النهائية من هذه القائمة حصراً وبنفس نصها):
-[${players.join(" | ")}]
+function buildEventsUserPrompt(spokenText: string, players: string[], numbers?: number[]): string {
+  const roster = players
+    .map((name, i) => {
+      const num = numbers && numbers.length === players.length ? numbers[i] : i + 1;
+      return `${num}. ${name}`;
+    })
+    .join("\n");
+
+  return `قائمة اللاعبين المسجلين في المباراة، وكل لاعب مكتوب جنبه رقمه في الماتش (اختر الأسماء النهائية من هذه القائمة حصراً وبنفس نصها):
+${roster}
+
+أرقام اللاعبين ثابتة: أي "رقم كذا" في الكلام معناه اللاعب صاحب الرقم ده من القائمة فوق (مش رقم القميص ولا أي حاجة تانية).
 
 الكلام المسموع من المعلق/المسجل:
 "${spokenText}"
 
-طابق الأسماء والألقاب بمرونة (مثلاً "صلاح" → "محمد صلاح"، "مرموش" → "عمر مرموش"، "زيزو" → "أحمد سيد زيزو")، لكن اكتب في "player" الاسم النهائي كما هو في القائمة.
+طابق الأسماء والألقاب بمرونة (مثلاً "صلاح" → "محمد صلاح"، "مرموش" → "عمر مرموش"، "زيزو" → "أحمد سيد زيزو")، وطابق الأرقام (مكتوبة أو عربية أو منطوقة بالحروف) على أرقام القائمة فوق، لكن اكتب في "player" الاسم النهائي كما هو في القائمة.
 احتفظ بالنص في "transcription" كما قيل بالعامية المصرية دون اختراع.`;
 }
 
@@ -78,6 +92,7 @@ function aiErrorCode(err: any): number {
 }
 
 export function healthPayload() {
+  const gemini = getGeminiConfig();
   const { model, baseUrl, apiKey } = getSovereignConfig();
   return {
     status: "ok",
@@ -85,13 +100,18 @@ export function healthPayload() {
     model,
     baseUrl,
     keyConfigured: Boolean(apiKey),
+    fallback: {
+      provider: "gemini",
+      model: gemini.model,
+      keyConfigured: Boolean(gemini.apiKey),
+    },
     time: new Date().toISOString(),
   };
 }
 
 /** Text (or on-device speech transcript) -> match events. */
 export async function handleProcessText(body: any): Promise<HandlerResult> {
-  const { text, players } = body || {};
+  const { text, players, numbers } = body || {};
 
   if (!text || typeof text !== "string" || !text.trim()) {
     return { status: 400, json: { error: "النص المدخل فارغ." } };
@@ -102,37 +122,70 @@ export async function handleProcessText(body: any): Promise<HandlerResult> {
 
   const cleanText = text.trim();
 
+  const prompt = {
+    system: EVENTS_SYSTEM_PROMPT,
+    user: buildEventsUserPrompt(cleanText, players, numbers),
+    temperature: 0.1,
+    maxTokens: 700,
+  };
+
+  let raw = "";
+  let provider: "ai" | "gemini" = "ai";
+
   try {
-    const raw = await chatCompletion({
-      system: EVENTS_SYSTEM_PROMPT,
-      user: buildEventsUserPrompt(cleanText, players),
-      temperature: 0.1,
-      maxTokens: 700,
-      timeoutMs: 24000,
-    });
+    raw = await chatCompletion({ ...prompt, timeoutMs: 24000 });
+  } catch (err: any) {
+    console.warn("[/api/process-text] SovereignEG unavailable, trying Gemini:", err?.message);
+    try {
+      raw = await geminiChatCompletion({ ...prompt, timeoutMs: 15000 });
+      provider = "gemini";
+    } catch (err2: any) {
+      console.warn("[/api/process-text] Gemini unavailable too, using local parser:", err2?.message);
+      const localResult = localTextBackupParser(cleanText, players, numbers);
+      return { status: 200, json: { ...localResult, source: "local" } };
+    }
+  }
 
-    const parsed = cleanAndParseJson(raw);
-    const finalTranscript = (parsed.transcription || "").trim() || cleanText;
+  let parsed: any = {};
+  try {
+    parsed = cleanAndParseJson(raw);
+  } catch {
+    parsed = {};
+  }
+  const finalTranscript = (parsed.transcription || "").trim() || cleanText;
 
-    if (
-      (!Array.isArray(parsed.events) || parsed.events.length === 0) &&
-      !parsed.success
-    ) {
-      const localCheck = localTextBackupParser(finalTranscript, players);
-      if (localCheck.success && localCheck.events.length > 0) {
-        return { status: 200, json: { ...localCheck, transcription: finalTranscript, source: "ai+local" } };
+  const hasEvents = Array.isArray(parsed.events) && parsed.events.length > 0;
+
+  // The primary provider understood nothing: give the second provider a chance
+  // before dropping to the local parser.
+  if (!hasEvents && !parsed.success && provider === "ai") {
+    try {
+      const raw2 = await geminiChatCompletion({ ...prompt, timeoutMs: 15000 });
+      const parsed2 = cleanAndParseJson(raw2);
+      if (Array.isArray(parsed2.events) && parsed2.events.length > 0) {
+        return {
+          status: 200,
+          json: {
+            ...parsed2,
+            transcription: (parsed2.transcription || "").trim() || finalTranscript,
+            source: "gemini",
+          },
+        };
       }
+    } catch {
+      // fall through to the local parser
     }
 
-    return {
-      status: 200,
-      json: { ...parsed, transcription: finalTranscript, source: "ai" },
-    };
-  } catch (err: any) {
-    console.warn("[/api/process-text] SovereignEG unavailable, using local parser:", err?.message);
-    const localResult = localTextBackupParser(cleanText, players);
-    return { status: 200, json: { ...localResult, source: "local" } };
+    const localCheck = localTextBackupParser(finalTranscript, players, numbers);
+    if (localCheck.success && localCheck.events.length > 0) {
+      return { status: 200, json: { ...localCheck, transcription: finalTranscript, source: "ai+local" } };
+    }
   }
+
+  return {
+    status: 200,
+    json: { ...parsed, transcription: finalTranscript, source: provider },
+  };
 }
 
 /** Match stats -> summary, grill, tactical advice. */
@@ -167,13 +220,25 @@ ${formattedEvents || "لا توجد أحداث مسجلة"}
 
 اكتب التحليل بناءً على هذه الأرقام فقط.`;
 
-    const raw = await chatCompletion({
-      system: INSIGHTS_SYSTEM_PROMPT,
-      user,
-      temperature: 0.7,
-      maxTokens: 1200,
-      timeoutMs: 26000,
-    });
+    let raw = "";
+    try {
+      raw = await chatCompletion({
+        system: INSIGHTS_SYSTEM_PROMPT,
+        user,
+        temperature: 0.7,
+        maxTokens: 1200,
+        timeoutMs: 26000,
+      });
+    } catch (err: any) {
+      console.warn("[/api/generate-insights] SovereignEG unavailable, trying Gemini:", err?.message);
+      raw = await geminiChatCompletion({
+        system: INSIGHTS_SYSTEM_PROMPT,
+        user,
+        temperature: 0.7,
+        maxTokens: 1200,
+        timeoutMs: 20000,
+      });
+    }
 
     const parsed = cleanAndParseJson(raw);
     const scrub = (s: any) =>

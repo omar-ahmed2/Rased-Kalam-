@@ -109,3 +109,84 @@ export async function chatCompletion({
     clearTimeout(timer);
   }
 }
+
+// ---------------------------------------------------------------------------
+// Fallback provider: Google Gemini (free tier only). Used when SovereignEG is
+// rate-limited, out of credit, failing or too slow, so understanding keeps the
+// same quality instead of dropping to the local parser.
+// ---------------------------------------------------------------------------
+
+const DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite";
+const DEFAULT_GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta";
+
+export function getGeminiConfig() {
+  return {
+    apiKey: (process.env.GEMINI_API_KEY || "").trim(),
+    model: (process.env.GEMINI_MODEL || DEFAULT_GEMINI_MODEL).trim(),
+    baseUrl: (process.env.GEMINI_BASE_URL || DEFAULT_GEMINI_BASE_URL).trim().replace(/\/+$/, ""),
+  };
+}
+
+export async function geminiChatCompletion({
+  system,
+  user,
+  temperature = 0.1,
+  maxTokens = 1200,
+  timeoutMs = 20000,
+}: ChatOptions): Promise<string> {
+  const cfg = getGeminiConfig();
+  if (!cfg.apiKey) {
+    throw new SovereignError("GEMINI_API_KEY is not configured", 503);
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+  try {
+    const res = await fetch(
+      `${cfg.baseUrl}/models/${encodeURIComponent(cfg.model)}:generateContent?key=${encodeURIComponent(cfg.apiKey)}`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          systemInstruction: { parts: [{ text: system }] },
+          contents: [{ role: "user", parts: [{ text: user }] }],
+          generationConfig: {
+            temperature,
+            maxOutputTokens: maxTokens,
+            responseMimeType: "application/json",
+          },
+        }),
+        signal: controller.signal,
+      }
+    );
+
+    const raw = await res.text();
+    if (!res.ok) {
+      throw new SovereignError(`Gemini ${res.status}: ${raw.slice(0, 200)}`, res.status);
+    }
+
+    let data: any;
+    try {
+      data = JSON.parse(raw);
+    } catch {
+      throw new SovereignError(`Gemini returned non-JSON: ${raw.slice(0, 160)}`, 502);
+    }
+
+    const parts = data?.candidates?.[0]?.content?.parts;
+    const content = Array.isArray(parts)
+      ? parts.map((p: any) => (typeof p?.text === "string" ? p.text : "")).join("")
+      : "";
+    if (!content.trim()) {
+      throw new SovereignError("Gemini returned an empty completion", 502);
+    }
+    return content;
+  } catch (err: any) {
+    if (err?.name === "AbortError") {
+      throw new SovereignError(`Gemini timed out after ${timeoutMs}ms`, 504);
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
+}
