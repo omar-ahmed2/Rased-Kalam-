@@ -222,6 +222,9 @@ export default function App() {
   );
 
   // شكل الماتش: فريق واحد (تركيز على فريقك) أو فريقين. وعدد اللاعبين اختياري (٥–٧).
+  // Bumped on every new match so the capture log starts empty.
+  const [captureLogResetSignal, setCaptureLogResetSignal] = useState(0);
+
   const [matchMode, setMatchMode] = useState<"single" | "dual">(() =>
     safeStorageGetString("kawera_match_mode", "dual") === "single" ? "single" : "dual"
   );
@@ -641,6 +644,7 @@ export default function App() {
       return;
     }
     playWhistle();
+    setCaptureLogResetSignal((n) => n + 1);
     setMatchStatus("active");
     setMatchTime(0);
     setIsTimerRunning(true);
@@ -2461,6 +2465,7 @@ ${normalized.adviceB ? `**نقطة القوة:** ${normalized.adviceB.strength}\
                         onQueueOfflineEvent={handleQueueEvent}
                         onRecordingStart={() => setStatsCollapseSignal((n) => n + 1)}
                         onUndoEvents={handleUndoCaptureEvents}
+                        resetSignal={captureLogResetSignal}
                       />
 
                       <StatsTable

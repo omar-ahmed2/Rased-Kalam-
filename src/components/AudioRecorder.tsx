@@ -39,6 +39,8 @@ interface AudioRecorderProps {
   buttonShadow?: string;
   onRecordingStart?: () => void;
   onUndoEvents?: (events: Array<{ player: string; stat: string; change: number }>) => void;
+  /** Changes on every new match: the capture log starts empty for each match. */
+  resetSignal?: number;
 }
 
 const WAVE_BAR_DELAYS = [
@@ -61,6 +63,7 @@ export default function AudioRecorder({
   onQueueOfflineEvent,
   onRecordingStart,
   onUndoEvents,
+  resetSignal,
 }: AudioRecorderProps) {
   const hasSpeechSupport =
     typeof window !== "undefined" &&
@@ -90,6 +93,21 @@ export default function AudioRecorder({
     }
   });
   const queueBusyRef = useRef(false);
+  // Hands-free: the mic stays listening on the match screen and every spoken
+  // sentence is logged the moment the speaker pauses.
+  const [handsFree, setHandsFree] = useState(true);
+  const autoFlushTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    if (resetSignal === undefined) return;
+    setCaptureLog([]);
+    setLiveTranscript("");
+    try {
+      window.localStorage.setItem("kawera_capture_log", "[]");
+    } catch {
+      // ignore storage errors
+    }
+  }, [resetSignal]);
 
   useEffect(() => {
     try {
@@ -137,6 +155,20 @@ export default function AudioRecorder({
     }
   };
 
+  // One spoken sentence -> one log entry, as soon as the speaker pauses.
+  const flushUtterance = () => {
+    if (autoFlushTimerRef.current) {
+      clearTimeout(autoFlushTimerRef.current);
+      autoFlushTimerRef.current = null;
+    }
+    const text = `${accumulatedFinalRef.current} ${interimRef.current}`.trim();
+    accumulatedFinalRef.current = "";
+    interimRef.current = "";
+    speechTranscriptRef.current = "";
+    setLiveTranscript("");
+    if (text) submitTextToAi(text);
+  };
+
   const flushCapturedSpeech = () => {
     if (speechSubmitDoneRef.current) return;
     speechSubmitDoneRef.current = true;
@@ -154,6 +186,22 @@ export default function AudioRecorder({
       setError("لم يتم التقاط كلام واضح. تحدّث بالقرب من الميكروفون أو اكتب الحدث في المربع بالأسفل.");
     }
   };
+
+  // Start listening by itself on the match screen (hands-free).
+  useEffect(() => {
+    if (!activeMatch || !handsFree || !hasSpeechSupport) return;
+    if (isRecordingRef.current) return;
+    const timer = setTimeout(() => {
+      if (!isRecordingRef.current) {
+        try {
+          startRecording();
+        } catch {
+          // the mic button stays available if the browser blocks auto-start
+        }
+      }
+    }, 700);
+    return () => clearTimeout(timer);
+  }, [activeMatch, handsFree]);
 
   const startRecording = () => {
     try {
@@ -198,6 +246,11 @@ export default function AudioRecorder({
         const combined = `${accumulatedFinalRef.current} ${interimRef.current}`.trim();
         speechTranscriptRef.current = combined;
         setLiveTranscript(combined);
+
+        if (autoFlushTimerRef.current) clearTimeout(autoFlushTimerRef.current);
+        autoFlushTimerRef.current = setTimeout(() => {
+          flushUtterance();
+        }, 1100);
       };
 
       rec.onerror = (ev: any) => {
@@ -503,9 +556,27 @@ export default function AudioRecorder({
           </p>
         </div>
 
-        <div className="bg-[#DCFCE7] border-2 border-[#4ADE80] text-[#052E16] px-3 py-1.5 rounded-xl text-xs font-black shrink-0">
-          {hasSpeechSupport ? "وضع التحويل الفوري نشط" : "الكتابة السريعة نشطة"}
-        </div>
+        <button
+          type="button"
+          id="hands-free-toggle"
+          onClick={() => {
+            const next = !handsFree;
+            setHandsFree(next);
+            if (!next) stopRecording();
+          }}
+          className={`px-3 py-1.5 rounded-xl text-xs font-black shrink-0 border-2 transition-colors cursor-pointer ${
+            handsFree && hasSpeechSupport
+              ? "bg-[#16A34A] border-[#16A34A] text-white"
+              : "bg-[#DCFCE7] border-[#4ADE80] text-[#052E16]"
+          }`}
+          aria-pressed={handsFree}
+        >
+          {hasSpeechSupport
+            ? handsFree
+              ? "الاستماع التلقائي شغال"
+              : "الاستماع التلقائي مقفول"
+            : "الكتابة السريعة نشطة"}
+        </button>
       </div>
 
       {/* Main Single-Tap Instant Voice Trigger */}
@@ -532,7 +603,9 @@ export default function AudioRecorder({
         <div className="mt-3 text-center">
           {isRecording ? (
             <span className="text-sm font-black text-red-600">
-              جاري الاستماع الآن... اضغط للإيقاف والتوزيع في الجدول
+              {handsFree
+                ? "المايك مفتوح ومستمع... اتكلم عادي وكل جملة تتحول لسجل في لحظتها"
+                : "جاري الاستماع الآن... اضغط للإيقاف والتوزيع في الجدول"}
             </span>
           ) : activeOperations > 0 ? (
             <span className="inline-flex items-center gap-2 text-sm font-black text-[#15803D]">
@@ -542,7 +615,9 @@ export default function AudioRecorder({
           ) : (
             <span className="text-sm font-black text-slate-800">
               {hasSpeechSupport
-                ? "اضغط وتحدث فوراً — يتحول لنص ويتحلل"
+                ? handsFree
+                  ? "المايك بيبدأ لوحده — لو وقف اضغط المايك"
+                  : "اضغط وتحدث فوراً — يتحول لنص ويتحلل"
                 : "اكتب الحدث بالأسفل وسيتم تحليله فوراً"}
             </span>
           )}
