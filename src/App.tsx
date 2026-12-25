@@ -2019,7 +2019,10 @@ ${normalized.adviceB ? `**نقطة القوة:** ${normalized.adviceB.strength}\
                         </div>
                       </div>
 
-                      <div className="bg-[#DBEAFE] border-2 border-[#60A5FA] rounded-3xl p-4 flex flex-col justify-between min-h-[126px]">
+                      <div
+                        className="bg-[#DBEAFE] border-2 border-[#60A5FA] rounded-3xl p-4 flex flex-col justify-between min-h-[126px]"
+                        style={{ display: matchMode === "single" ? "none" : undefined }}
+                      >
                         <div className="flex items-center justify-between gap-2">
                           <span className="text-xs font-black text-[#0F172A] truncate">
                             {teamNameB || "الفريق الثاني"}

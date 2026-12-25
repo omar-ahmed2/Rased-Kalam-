@@ -123,6 +123,23 @@ export default function StatsTable({
     setIsImageExporting(true);
 
     try {
+      const tempContainer = document.createElement("div");
+      tempContainer.id = "temp-capture-container";
+      tempContainer.style.position = "fixed";
+      tempContainer.style.left = "0";
+      tempContainer.style.top = "0";
+      tempContainer.style.zIndex = "-999999";
+      tempContainer.style.opacity = "0";
+      tempContainer.style.pointerEvents = "none";
+      tempContainer.style.width = "1080px";
+      tempContainer.style.backgroundColor = "#FFFFFF";
+      tempContainer.style.color = "#0F172A";
+      tempContainer.style.fontFamily = "'Thmanyah Sans', 'Cairo', system-ui, sans-serif";
+      tempContainer.style.padding = "36px";
+      tempContainer.style.borderRadius = "24px";
+      tempContainer.style.border = "2px solid #E2E8F0";
+      tempContainer.style.direction = "rtl";
+
       const todayString = new Date().toLocaleDateString("ar-EG", {
         weekday: "long",
         year: "numeric",
@@ -133,48 +150,18 @@ export default function StatsTable({
       const tName = (teamName || "الفريق").trim();
       const statsKeys = Object.keys(statMetadata) as (keyof PlayerStats)[];
 
-      const shortLabel: Record<string, string> = {
-        goals: "أهداف",
-        assists: "أسيست",
-        def_con: "دفاع",
-        normal_saves: "تصدي",
-        penalty_saves: "صد جزاء",
-        penalty_miss: "جزاء ضائع",
-        own_goal: "عكسي",
-        goal_cons: "استقبل",
-      };
-
-      const ratingPill = (rating: number) => {
-        if (rating >= 8) return { bg: "#DCFCE7", fg: "#15803D" };
-        if (rating >= 7) return { bg: "#ECFDF3", fg: "#15803D" };
-        if (rating >= 6) return { bg: "#FEF3C7", fg: "#B45309" };
-        return { bg: "#FEE2E2", fg: "#B91C1C" };
-      };
-
-      const topGoals = Math.max(0, ...players.map((p) => p.stats?.goals || 0));
-
-      const headersHtml = statsKeys
-        .map(
-          (statKey) => `
-          <th style="padding: 12px 4px; color: #475569; font-size: 12px; font-weight: 900; text-align: center; white-space: nowrap;">
-            ${shortLabel[statKey] || statMetadata[statKey].ar}
-          </th>
-        `
-        )
-        .join("");
-
       const tableRowsHtml = players
         .map((player, idx) => {
-          const ratingNum = calculatePlayerLiveRating(player);
-          const pill = ratingPill(ratingNum);
-          const isTop = topGoals > 0 && (player.stats?.goals || 0) === topGoals;
+          const rating = calculatePlayerLiveRating(player).toFixed(1);
           const cellsHtml = statsKeys
             .map((statKey) => {
               const val = player.stats?.[statKey] || 0;
               const isNeg = statMetadata[statKey].isNegative;
-              const color = val > 0 ? (isNeg ? "#B91C1C" : "#0F172A") : "#CBD5E1";
+              const activeColColor = isNeg ? "#B91C1C" : accentHex;
               return `
-                <td style="padding: 13px 4px; text-align: center; font-family: 'JetBrains Mono', monospace; font-size: 16px; color: ${color}; font-weight: ${val > 0 ? "900" : "500"};">
+                <td style="padding: 12px 6px; border-bottom: 1px solid #F1F5F9; text-align: center; font-family: 'JetBrains Mono', monospace; font-size: 14px; color: ${
+                  val > 0 ? activeColColor : "#94A3B8"
+                }; font-weight: ${val > 0 ? "800" : "500"};">
                   ${val}
                 </td>
               `;
@@ -182,17 +169,15 @@ export default function StatsTable({
             .join("");
 
           return `
-            <tr style="background-color: ${idx % 2 === 0 ? "#FFFFFF" : "#F8FAFC"};">
-              <td style="padding: 13px 6px; text-align: center; font-family: 'JetBrains Mono', monospace; font-size: 13px; color: #94A3B8; font-weight: 700;">
+            <tr style="background-color: ${idx % 2 === 0 ? "#F8FAFC" : "#FFFFFF"};">
+              <td style="padding: 12px 6px; border-bottom: 1px solid #F1F5F9; text-align: center; font-family: 'JetBrains Mono', monospace; font-size: 13px; color: #64748B;">
                 ${idx + startIndex}
               </td>
-              <td style="padding: 13px 12px; text-align: right; font-size: 15px; font-weight: 800; color: #0F172A; white-space: nowrap;">
-                ${player.name}${isTop ? ' <span style="font-size: 12px;">⚽</span>' : ""}
+              <td style="padding: 12px 14px; border-bottom: 1px solid #F1F5F9; text-align: right; font-size: 14px; font-weight: 800; color: #0F172A; min-width: 150px;">
+                ${player.name}
               </td>
-              <td style="padding: 13px 6px; text-align: center;">
-                <span style="display: inline-block; min-width: 48px; padding: 3px 8px; border-radius: 10px; background-color: ${pill.bg}; color: ${pill.fg}; font-family: 'JetBrains Mono', monospace; font-size: 14px; font-weight: 900;">
-                  ${ratingNum.toFixed(1)}
-                </span>
+              <td style="padding: 12px 6px; border-bottom: 1px solid #F1F5F9; text-align: center; font-family: 'JetBrains Mono', monospace; font-size: 13px; font-weight: 900; color: #0F172A;">
+                ${rating}
               </td>
               ${cellsHtml}
             </tr>
@@ -200,98 +185,68 @@ export default function StatsTable({
         })
         .join("");
 
+      const headersHtml = statsKeys
+        .map(
+          (statKey) => `
+          <th style="padding: 14px 6px; border-bottom: 2px solid #CBD5E1; color: #0F172A; font-size: 11px; font-weight: 900; text-align: center;">
+            ${statMetadata[statKey].ar}
+          </th>
+        `
+        )
+        .join("");
+
       const totalsCellsHtml = statsKeys
         .map((statKey) => {
           const tVal = totals[statKey] || 0;
           return `
-            <td style="padding: 14px 4px; text-align: center; font-family: 'JetBrains Mono', monospace; font-size: 16px; color: #FFFFFF; font-weight: 900;">
+            <td style="padding: 14px 6px; text-align: center; font-family: 'JetBrains Mono', monospace; font-size: 15px; color: #FFFFFF; font-weight: 900; background-color: #0F172A;">
               ${tVal}
             </td>
           `;
         })
         .join("");
 
-      const headlineStats: [string, number][] = [
-        ["أهداف", totals.goals],
-        ["أسيست", totals.assists],
-        ["تصديات", (totals.normal_saves || 0) + (totals.penalty_saves || 0)],
-      ];
-      const headlineHtml = headlineStats
-        .map(
-          ([label, val]) => `
-            <div style="background: rgba(255,255,255,0.14); border-radius: 14px; padding: 8px 12px; text-align: center; min-width: 74px;">
-              <div style="font-family: 'JetBrains Mono', monospace; font-size: 22px; font-weight: 900; color: #FFFFFF;">${val}</div>
-              <div style="font-size: 10px; font-weight: 800; color: rgba(255,255,255,0.85); white-space: nowrap;">${label}</div>
-            </div>
-          `
-        )
-        .join("");
-
-      const tempContainer = document.createElement("div");
-      tempContainer.id = "temp-capture-container";
-      tempContainer.style.position = "fixed";
-      tempContainer.style.left = "0";
-      tempContainer.style.top = "0";
-      tempContainer.style.zIndex = "-999999";
-      tempContainer.style.opacity = "0";
-      tempContainer.style.pointerEvents = "none";
-      tempContainer.style.width = "1000px";
-      tempContainer.style.backgroundColor = "#FFFFFF";
-      tempContainer.style.color = "#0F172A";
-      tempContainer.style.fontFamily = "'Thmanyah Sans', 'Cairo', system-ui, sans-serif";
-      tempContainer.style.borderRadius = "28px";
-      tempContainer.style.overflow = "hidden";
-      tempContainer.style.direction = "rtl";
-
       tempContainer.innerHTML = `
         <style>
-          * { letter-spacing: normal !important; box-sizing: border-box; font-family: 'Thmanyah Sans', 'Cairo', sans-serif !important; }
+          * { letter-spacing: normal !important; font-family: 'Thmanyah Sans', 'Cairo', sans-serif !important; }
         </style>
-        <div style="background: linear-gradient(135deg, #052E16, #15803D); padding: 24px 26px;">
-          <div style="display: flex; align-items: center; gap: 20px;">
-            <div style="flex: 1 1 auto; min-width: 0;">
-              <span style="display: inline-block; background: rgba(255,255,255,0.16); border-radius: 999px; padding: 4px 12px; font-size: 11px; font-weight: 900; color: #FFFFFF; white-space: nowrap;">راصد · بطاقة إحصائيات</span>
-              <h1 style="font-size: 28px; line-height: 1.35; font-weight: 900; margin: 8px 0 2px 0; color: #FFFFFF; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">${tName}</h1>
-              <p style="font-size: 12px; font-weight: 700; color: rgba(255,255,255,0.85); margin: 0; white-space: nowrap;">${todayString} · ${players.length} لاعب</p>
-            </div>
-            <div style="flex: 0 0 auto; display: flex; gap: 8px;">${headlineHtml}</div>
+        <div style="display: flex; align-items: center; justify-content: space-between; background-color: ${isTeamA ? "#DCFCE7" : "#DBEAFE"}; border: 2px solid ${isTeamA ? "#4ADE80" : "#60A5FA"}; border-radius: 18px; padding: 20px 24px; margin-bottom: 20px;">
+          <div>
+            <h1 style="font-size: 24px; font-weight: 900; margin: 0; color: #0F172A;">${tName}</h1>
+            <p style="font-size: 13px; color: #334155; font-weight: 700; margin: 4px 0 0 0;">راصد · بطاقة إحصائيات الفريق الرسمية</p>
+          </div>
+          <div style="text-align: left;">
+            <div style="font-size: 14px; font-weight: 900; color: ${accentHex};">${totals.goals} أهداف · ${totals.assists} أسيست</div>
+            <div style="font-size: 12px; color: #475569; font-weight: 700;">${todayString}</div>
           </div>
         </div>
 
-        <div style="padding: 22px 28px 6px 28px;">
-          <table style="width: 100%; border-collapse: collapse;">
-            <thead>
-              <tr style="background-color: #F1F5F9;">
-                <th style="padding: 12px 6px; color: #64748B; font-size: 11px; font-weight: 900; width: 44px;">#</th>
-                <th style="padding: 12px 12px; color: #0F172A; font-size: 12px; font-weight: 900; text-align: right;">اللاعب</th>
-                <th style="padding: 12px 6px; color: #0F172A; font-size: 12px; font-weight: 900; text-align: center;">التقييم</th>
-                ${headersHtml}
-              </tr>
-            </thead>
-            <tbody>
-              ${tableRowsHtml}
-              <tr style="background-color: #0F172A;">
-                <td style="padding: 14px 6px; text-align: center; color: #94A3B8; font-weight: 900;">∑</td>
-                <td style="padding: 14px 12px; text-align: right; color: #FFFFFF; font-size: 13px; font-weight: 900;">إجمالي الفريق</td>
-                <td style="padding: 14px 6px;"></td>
-                ${totalsCellsHtml}
-              </tr>
-            </tbody>
-          </table>
-        </div>
-
-        <div style="display: flex; align-items: center; justify-content: space-between; padding: 10px 28px 20px 28px;">
-          <span style="font-size: 10px; font-weight: 800; color: #94A3B8; white-space: nowrap;">أهداف · أسيست · دفاع · تصدي · صد جزاء · جزاء ضائع · عكسي · استقبل</span>
-          <span style="font-size: 11px; font-weight: 900; color: #15803D;">rased</span>
-        </div>
+        <table style="width: 100%; border-collapse: separate; border-spacing: 0; border: 2px solid #E2E8F0; border-radius: 16px; overflow: hidden;">
+          <thead>
+            <tr style="background-color: #F1F5F9;">
+              <th style="padding: 14px 6px; border-bottom: 2px solid #CBD5E1; color: #475569; font-size: 11px; font-weight: 900; width: 46px; text-align: center;">#</th>
+              <th style="padding: 14px 14px; border-bottom: 2px solid #CBD5E1; color: #0F172A; font-size: 12px; font-weight: 900; text-align: right;">اللاعب</th>
+              <th style="padding: 14px 6px; border-bottom: 2px solid #CBD5E1; color: #0F172A; font-size: 11px; font-weight: 900; text-align: center;">التقييم</th>
+              ${headersHtml}
+            </tr>
+          </thead>
+          <tbody>
+            ${tableRowsHtml}
+            <tr style="font-weight: 900; background-color: #0F172A; color: #FFFFFF;">
+              <td style="padding: 14px 6px; text-align: center; font-family: monospace;">∑</td>
+              <td style="padding: 14px 14px; text-align: right; font-size: 13px; font-weight: 900;" colspan="2">إجمالي الفريق</td>
+              ${totalsCellsHtml}
+            </tr>
+          </tbody>
+        </table>
       `;
 
       document.body.appendChild(tempContainer);
-      await new Promise((resolve) => setTimeout(resolve, 220));
+      await new Promise((resolve) => setTimeout(resolve, 180));
 
       const imgData = await toPng(tempContainer, {
         backgroundColor: "#FFFFFF",
-        width: 1000,
+        width: 1080,
         height: tempContainer.offsetHeight,
         pixelRatio: 2,
         skipFonts: true,
@@ -311,7 +266,7 @@ export default function StatsTable({
       const link = document.createElement("a");
       const normalizedTeam = tName.replace(/[\/\\?%*:|"<>\s]/g, "_");
       const todayNumString = new Date().toLocaleDateString("en-US").replace(/\//g, "-");
-      link.download = `Rased_${normalizedTeam}_${todayNumString}.png`;
+      link.download = `Scorecard_${normalizedTeam}_${todayNumString}.png`;
       link.href = imgData;
       document.body.appendChild(link);
       link.click();
