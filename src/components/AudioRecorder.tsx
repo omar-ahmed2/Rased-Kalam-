@@ -594,7 +594,8 @@ export default function AudioRecorder({
           </div>
 
           <div className="space-y-2 max-h-[340px] overflow-y-auto">
-            {captureLog.map((item) => {
+            {/* newest sentence on top; the queue still processes oldest first */}
+            {[...captureLog].reverse().map((item) => {
               const statusMeta: Record<string, { label: string; cls: string }> = {
                 pending: { label: "في الانتظار", cls: "bg-slate-100 text-slate-600 border-slate-200" },
                 processing: { label: "بيتحلل", cls: "bg-amber-50 text-amber-700 border-amber-200" },
