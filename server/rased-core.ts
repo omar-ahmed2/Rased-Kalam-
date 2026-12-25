@@ -233,7 +233,7 @@ export async function handleProcessText(body: any): Promise<HandlerResult> {
       ...parsed,
       transcription: finalTranscript,
       source: provider,
-      ...(benchModel ? { bench: { model: benchModel, usage: lastChatUsage } } : {}),
+      ...(benchModel ? { bench: { model: benchModel, usage: lastChatUsage, raw: String(raw || "").slice(0, 700) } } : {}),
     },
   };
 }
