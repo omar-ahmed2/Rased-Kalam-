@@ -488,6 +488,87 @@ export async function chatCompletion({
   }
 }
 
+// ---------------------------------------------------------------------------
+// Fallback provider: Google Gemini (free tier only). Used when SovereignEG is
+// rate-limited, out of credit, failing or too slow, so understanding keeps the
+// same quality instead of dropping to the local parser.
+// ---------------------------------------------------------------------------
+
+const DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite";
+const DEFAULT_GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta";
+
+export function getGeminiConfig() {
+  return {
+    apiKey: (process.env.GEMINI_API_KEY || "").trim(),
+    model: (process.env.GEMINI_MODEL || DEFAULT_GEMINI_MODEL).trim(),
+    baseUrl: (process.env.GEMINI_BASE_URL || DEFAULT_GEMINI_BASE_URL).trim().replace(/\/+$/, ""),
+  };
+}
+
+export async function geminiChatCompletion({
+  system,
+  user,
+  temperature = 0.1,
+  maxTokens = 1200,
+  timeoutMs = 20000,
+}: ChatOptions): Promise<string> {
+  const cfg = getGeminiConfig();
+  if (!cfg.apiKey) {
+    throw new SovereignError("GEMINI_API_KEY is not configured", 503);
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+  try {
+    const res = await fetch(
+      `${cfg.baseUrl}/models/${encodeURIComponent(cfg.model)}:generateContent?key=${encodeURIComponent(cfg.apiKey)}`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          systemInstruction: { parts: [{ text: system }] },
+          contents: [{ role: "user", parts: [{ text: user }] }],
+          generationConfig: {
+            temperature,
+            maxOutputTokens: maxTokens,
+            responseMimeType: "application/json",
+          },
+        }),
+        signal: controller.signal,
+      }
+    );
+
+    const raw = await res.text();
+    if (!res.ok) {
+      throw new SovereignError(`Gemini ${res.status}: ${raw.slice(0, 200)}`, res.status);
+    }
+
+    let data: any;
+    try {
+      data = JSON.parse(raw);
+    } catch {
+      throw new SovereignError(`Gemini returned non-JSON: ${raw.slice(0, 160)}`, 502);
+    }
+
+    const parts = data?.candidates?.[0]?.content?.parts;
+    const content = Array.isArray(parts)
+      ? parts.map((p: any) => (typeof p?.text === "string" ? p.text : "")).join("")
+      : "";
+    if (!content.trim()) {
+      throw new SovereignError("Gemini returned an empty completion", 502);
+    }
+    return content;
+  } catch (err: any) {
+    if (err?.name === "AbortError") {
+      throw new SovereignError(`Gemini timed out after ${timeoutMs}ms`, 504);
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 // راصد — shared server logic (works in the local Express dev server and in
 // Vercel serverless functions). All AI work goes through SovereignEG.
 
@@ -575,6 +656,7 @@ function aiErrorCode(err: any): number {
 }
 
 export function healthPayload() {
+  const gemini = getGeminiConfig();
   const { model, baseUrl, apiKey } = getSovereignConfig();
   return {
     status: "ok",
@@ -582,6 +664,11 @@ export function healthPayload() {
     model,
     baseUrl,
     keyConfigured: Boolean(apiKey),
+    fallback: {
+      provider: "gemini",
+      model: gemini.model,
+      keyConfigured: Boolean(gemini.apiKey),
+    },
     time: new Date().toISOString(),
   };
 }
@@ -599,37 +686,70 @@ export async function handleProcessText(body: any): Promise<HandlerResult> {
 
   const cleanText = text.trim();
 
+  const prompt = {
+    system: EVENTS_SYSTEM_PROMPT,
+    user: buildEventsUserPrompt(cleanText, players, numbers),
+    temperature: 0.1,
+    maxTokens: 700,
+  };
+
+  let raw = "";
+  let provider: "ai" | "gemini" = "ai";
+
   try {
-    const raw = await chatCompletion({
-      system: EVENTS_SYSTEM_PROMPT,
-      user: buildEventsUserPrompt(cleanText, players, numbers),
-      temperature: 0.1,
-      maxTokens: 700,
-      timeoutMs: 24000,
-    });
+    raw = await chatCompletion({ ...prompt, timeoutMs: 24000 });
+  } catch (err: any) {
+    console.warn("[/api/process-text] SovereignEG unavailable, trying Gemini:", err?.message);
+    try {
+      raw = await geminiChatCompletion({ ...prompt, timeoutMs: 15000 });
+      provider = "gemini";
+    } catch (err2: any) {
+      console.warn("[/api/process-text] Gemini unavailable too, using local parser:", err2?.message);
+      const localResult = localTextBackupParser(cleanText, players, numbers);
+      return { status: 200, json: { ...localResult, source: "local" } };
+    }
+  }
 
-    const parsed = cleanAndParseJson(raw);
-    const finalTranscript = (parsed.transcription || "").trim() || cleanText;
+  let parsed: any = {};
+  try {
+    parsed = cleanAndParseJson(raw);
+  } catch {
+    parsed = {};
+  }
+  const finalTranscript = (parsed.transcription || "").trim() || cleanText;
 
-    if (
-      (!Array.isArray(parsed.events) || parsed.events.length === 0) &&
-      !parsed.success
-    ) {
-      const localCheck = localTextBackupParser(finalTranscript, players, numbers);
-      if (localCheck.success && localCheck.events.length > 0) {
-        return { status: 200, json: { ...localCheck, transcription: finalTranscript, source: "ai+local" } };
+  const hasEvents = Array.isArray(parsed.events) && parsed.events.length > 0;
+
+  // The primary provider understood nothing: give the second provider a chance
+  // before dropping to the local parser.
+  if (!hasEvents && !parsed.success && provider === "ai") {
+    try {
+      const raw2 = await geminiChatCompletion({ ...prompt, timeoutMs: 15000 });
+      const parsed2 = cleanAndParseJson(raw2);
+      if (Array.isArray(parsed2.events) && parsed2.events.length > 0) {
+        return {
+          status: 200,
+          json: {
+            ...parsed2,
+            transcription: (parsed2.transcription || "").trim() || finalTranscript,
+            source: "gemini",
+          },
+        };
       }
+    } catch {
+      // fall through to the local parser
     }
 
-    return {
-      status: 200,
-      json: { ...parsed, transcription: finalTranscript, source: "ai" },
-    };
-  } catch (err: any) {
-    console.warn("[/api/process-text] SovereignEG unavailable, using local parser:", err?.message);
-    const localResult = localTextBackupParser(cleanText, players, numbers);
-    return { status: 200, json: { ...localResult, source: "local" } };
+    const localCheck = localTextBackupParser(finalTranscript, players, numbers);
+    if (localCheck.success && localCheck.events.length > 0) {
+      return { status: 200, json: { ...localCheck, transcription: finalTranscript, source: "ai+local" } };
+    }
   }
+
+  return {
+    status: 200,
+    json: { ...parsed, transcription: finalTranscript, source: provider },
+  };
 }
 
 /** Match stats -> summary, grill, tactical advice. */
@@ -664,13 +784,25 @@ ${formattedEvents || "لا توجد أحداث مسجلة"}
 
 اكتب التحليل بناءً على هذه الأرقام فقط.`;
 
-    const raw = await chatCompletion({
-      system: INSIGHTS_SYSTEM_PROMPT,
-      user,
-      temperature: 0.7,
-      maxTokens: 1200,
-      timeoutMs: 26000,
-    });
+    let raw = "";
+    try {
+      raw = await chatCompletion({
+        system: INSIGHTS_SYSTEM_PROMPT,
+        user,
+        temperature: 0.7,
+        maxTokens: 1200,
+        timeoutMs: 26000,
+      });
+    } catch (err: any) {
+      console.warn("[/api/generate-insights] SovereignEG unavailable, trying Gemini:", err?.message);
+      raw = await geminiChatCompletion({
+        system: INSIGHTS_SYSTEM_PROMPT,
+        user,
+        temperature: 0.7,
+        maxTokens: 1200,
+        timeoutMs: 20000,
+      });
+    }
 
     const parsed = cleanAndParseJson(raw);
     const scrub = (s: any) =>
