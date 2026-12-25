@@ -1,0 +1,643 @@
+// Pure parsing / fallback helpers for راصد (no external AI calls).
+// Extracted from the original server.ts so both the dev server and the
+// Vercel serverless functions can share them.
+
+export function cleanAndParseJson(text: string): any {
+  if (!text) return {};
+  let cleaned = text.trim();
+
+  if (cleaned.startsWith("```")) {
+    cleaned = cleaned.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "");
+  }
+  cleaned = cleaned.trim();
+
+  try {
+    return JSON.parse(cleaned);
+  } catch (err) {
+    // Try extracting the outermost JSON object if extra text surrounded it
+    const firstBrace = cleaned.indexOf("{");
+    const lastBrace = cleaned.lastIndexOf("}");
+    if (firstBrace !== -1 && lastBrace > firstBrace) {
+      const sliced = cleaned.slice(firstBrace, lastBrace + 1);
+      try {
+        return JSON.parse(sliced);
+      } catch {
+        // try fixing trailing commas
+        const fixed = sliced.replace(/,\s*([\]}])/g, "$1");
+        return JSON.parse(fixed);
+      }
+    }
+    throw err;
+  }
+}
+
+
+function normalizeArabic(str: string): string {
+  return (str || "")
+    .replace(/[أإآٱ]/g, "ا")
+    .replace(/ة/g, "ه")
+    .replace(/[ىي]/g, "ي")
+    .replace(/ؤ/g, "و")
+    .replace(/ئ/g, "ي")
+    .replace(/ـ/g, "")
+    .replace(/[ًٌٍَُِّْ]/g, "")
+    .replace(/[.,،؛:!?؟"'()[\]{}<>«»/\\|@#$%^&*_+=~`-]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function levenshtein(a: string, b: string): number {
+  const m = a.length;
+  const n = b.length;
+  if (m === 0) return n;
+  if (n === 0) return m;
+  const dp: number[][] = Array.from({ length: m + 1 }, () => Array(n + 1).fill(0));
+  for (let i = 0; i <= m; i++) dp[i][0] = i;
+  for (let j = 0; j <= n; j++) dp[0][j] = j;
+  for (let i = 1; i <= m; i++) {
+    for (let j = 1; j <= n; j++) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      dp[i][j] = Math.min(dp[i - 1][j] + 1, dp[i][j - 1] + 1, dp[i - 1][j - 1] + cost);
+    }
+  }
+  return dp[m][n];
+}
+
+export function localTextBackupParser(text: string, players: string[]) {
+  const textClean = (text || "").trim();
+  if (!textClean || players.length === 0) {
+    return {
+      transcription: textClean,
+      success: false,
+      unmatchedName: textClean || undefined,
+      events: [] as Array<{ player: string; stat: string; change: number; explanation: string }>,
+    };
+  }
+
+  const rawClauses = textClean
+    .split(/(?:\s+ثم\s+|\s*[،,;]\s*|\s+و(?=\S))/)
+    .map((c) => c.trim())
+    .filter(Boolean);
+  const clauses = rawClauses.length > 1 ? rawClauses : [textClean];
+  const events: Array<{ player: string; stat: string; change: number; explanation: string }> = [];
+
+  const findPlayersInClause = (normClause: string) => {
+    const matches: Array<{ player: string; index: number }> = [];
+    const used = new Set<string>();
+    const words = normClause.split(" ").filter(Boolean);
+    const sorted = [...players].sort((a, b) => b.length - a.length);
+
+    for (const p of sorted) {
+      const np = normalizeArabic(p.toLowerCase());
+      if (!np) continue;
+      const idx = normClause.indexOf(np);
+      if (idx !== -1 && !used.has(p)) {
+        matches.push({ player: p, index: idx });
+        used.add(p);
+      }
+    }
+
+    for (const p of sorted) {
+      if (used.has(p)) continue;
+      const np = normalizeArabic(p.toLowerCase());
+      const tokens = np.split(" ").filter((t) => t.length >= 2);
+      let bestIdx = -1;
+      for (const rawWord of words) {
+        const candidates = [rawWord];
+        if (rawWord.length >= 4 && /^[لبو]/.test(rawWord)) candidates.push(rawWord.slice(1));
+        if (rawWord.startsWith("ال") && rawWord.length >= 4) candidates.push(rawWord.slice(2));
+        for (const w of candidates) {
+          for (const t of tokens) {
+            const tNoAl = t.startsWith("ال") && t.length >= 4 ? t.slice(2) : t;
+            if (
+              w === t ||
+              w === tNoAl ||
+              (w.length >= 3 && t.length >= 3 && (t.includes(w) || w.includes(t))) ||
+              (w.length >= 4 && t.length >= 4 && levenshtein(w, t) <= 1) ||
+              (w.length >= 5 && tNoAl.length >= 4 && levenshtein(w, tNoAl) <= 1)
+            ) {
+              bestIdx = normClause.indexOf(rawWord);
+              break;
+            }
+          }
+          if (bestIdx !== -1) break;
+        }
+        if (bestIdx !== -1) break;
+      }
+      if (bestIdx !== -1) {
+        matches.push({ player: p, index: bestIdx });
+        used.add(p);
+      }
+    }
+
+    matches.sort((a, b) => a.index - b.index);
+    return matches;
+  };
+
+  const detectStat = (normClause: string) => {
+    const has = (ks: string[]) => ks.some((k) => normClause.includes(normalizeArabic(k)));
+    if (has(["صد ضربه جزاء", "صد بلنتي", "شال بلنتي", "شال ضربه جزاء", "مسك بلنتي", "تصدى لبلنتي"])) {
+      return { stat: "penalty_saves", label: "تصدى لضربة جزاء" };
+    }
+    if (has(["ضيع ضربه جزاء", "ضيع بلنتي", "اضاع ضربه جزاء", "اهدر ضربه جزاء", "ضيع جزاء", "البلنتي ضاع"])) {
+      return { stat: "penalty_miss", label: "أضاع ضربة جزاء" };
+    }
+    if (has(["في مرماه", "هدف عكسي", "جون عكسي", "هدف ذاتي", "في نفسه", "جول عكسي"])) {
+      return { stat: "own_goal", label: "سجل هدفاً عكسياً" };
+    }
+    if (has(["استقبل هدف", "استقبل جول", "دخل فيه جون", "دخل فيه جول", "اهتزت شباكه", "لبس جون"])) {
+      return { stat: "goal_cons", label: "استقبل هدفاً" };
+    }
+    if (has(["اسيست", "أسيست", "صنع", "صناعه", "باصا", "باسا", "باصي", "مرر", "بمساعده", "مساعده", "صلحها"])) {
+      return { stat: "assists", label: "صنع هدفاً (أسيست)" };
+    }
+    if (has(["قطع", "افتكاك", "تشتيت", "شتت", "تاكلينج", "دفاع", "عرقله", "ضغط", "بلوك", "خلص", "خطف"])) {
+      return { stat: "def_con", label: "قام بتدخل دفاعي" };
+    }
+    if (has(["تصدي", "تصدى", "صد", "انقاذ", "انقذ", "شال", "مسك الكوره", "حاشها"])) {
+      return { stat: "normal_saves", label: "تصدى لكرة خطيرة" };
+    }
+    return { stat: "goals", label: "سجل هدفاً" };
+  };
+
+  const detectCount = (normClause: string) => {
+    if (["جونين", "جولين", "هدفين", "اسيستين", "تصديين", "مرتين", "اتنين", "2"].some((w) => normClause.includes(normalizeArabic(w)))) return 2;
+    if (["تلات", "ثلاث", "هاتريك", "٣", "3"].some((w) => normClause.includes(normalizeArabic(w)))) return 3;
+    if (["اربع", "٤", "4"].some((w) => normClause.includes(normalizeArabic(w)))) return 4;
+    return 1;
+  };
+
+  for (const clause of clauses) {
+    const normClause = normalizeArabic(clause.toLowerCase());
+    const found = findPlayersInClause(normClause);
+    if (found.length === 0) continue;
+
+    const hasGoalWord = ["هدف", "جول", "جون", "سجل", "احرز", "جاب", "حط"].some((k) => normClause.includes(normalizeArabic(k)));
+    const hasAssistWord = ["اسيست", "صنع", "صناعه", "باصا", "باسا", "باصي", "مرر", "بمساعده", "مساعده", "لعبها"].some((k) => normClause.includes(normalizeArabic(k)));
+
+    if (found.length >= 2 && (hasGoalWord || hasAssistWord)) {
+      const p1 = found[0].player;
+      const p2 = found[1].player;
+      const assistFirst = ["صنع", "مرر", "باصا", "باسا", "باصي", "عمل اسيست"].some((k) => normClause.includes(normalizeArabic(k))) &&
+        !normClause.includes("بمساعده") && !normClause.includes("من اسيست");
+      const scorer = assistFirst ? p2 : p1;
+      const assister = assistFirst ? p1 : p2;
+      events.push({ player: scorer, stat: "goals", change: 1, explanation: `سجل ${scorer} هدفاً.` });
+      events.push({ player: assister, stat: "assists", change: 1, explanation: `صنع ${assister} الهدف لـ ${scorer}.` });
+    } else {
+      const { stat, label } = detectStat(normClause);
+      const count = detectCount(normClause);
+      events.push({
+        player: found[0].player,
+        stat,
+        change: count,
+        explanation: `${label} — ${found[0].player}${count > 1 ? ` (×${count})` : ""}.`,
+      });
+    }
+  }
+
+  return {
+    transcription: textClean,
+    success: events.length > 0,
+    unmatchedName: events.length === 0 ? textClean : undefined,
+    events,
+  };
+}
+
+
+export function localGenerateMatchInsightsDual(
+  teamNameA: string,
+  playersA: any[],
+  teamNameB: string,
+  playersB: any[],
+  events: any[]
+) {
+  let bestPlayerName = "";
+  let bestPlayerTeam = "";
+  let bestPlayerScore = -999;
+  let maxGoals = 0;
+
+  const findStats = (players: any[], tName: string) => {
+    let goals = 0;
+    let assists = 0;
+    let saves = 0;
+    let def = 0;
+    let ownGoals = 0;
+    let missPlayer = "";
+    (players || []).forEach((p: any) => {
+      const s = p.stats || {};
+      goals += s.goals || 0;
+      assists += s.assists || 0;
+      saves += (s.normal_saves || 0) + (s.penalty_saves || 0);
+      def += s.def_con || 0;
+      ownGoals += s.own_goal || 0;
+      if ((s.penalty_miss || 0) > 0 && !missPlayer) missPlayer = p.name;
+
+      const score =
+        (s.goals || 0) * 4 +
+        (s.assists || 0) * 3 +
+        (s.def_con || 0) * 1.5 +
+        (s.normal_saves || 0) * 1.5 +
+        (s.penalty_saves || 0) * 3 -
+        (s.penalty_miss || 0) * 2 -
+        (s.own_goal || 0) * 3 -
+        (s.goal_cons || 0) * 1;
+      if (score > bestPlayerScore) {
+        bestPlayerScore = score;
+        bestPlayerName = p.name;
+        bestPlayerTeam = tName;
+      }
+      if ((s.goals || 0) > maxGoals) maxGoals = s.goals;
+    });
+    return { goals, assists, saves, def, ownGoals, missPlayer };
+  };
+
+  const sumA = findStats(playersA, teamNameA);
+  const sumB = findStats(playersB, teamNameB);
+  const scoreA = sumA.goals + sumB.ownGoals;
+  const scoreB = sumB.goals + sumA.ownGoals;
+
+  return {
+    matchSummary:
+      events && events.length > 0
+        ? `موقعة نارية بين ${teamNameA} و${teamNameB} انتهت (${scoreA} - ${scoreB}) وسط ${events.length} أحداث مثيرة.`
+        : `مباراة متكافئة بين ${teamNameA} و${teamNameB} (${scoreA} - ${scoreB}) مع انضباط واضح في الملعب.`,
+    grillRoast: [
+      sumA.missPlayer || sumB.missPlayer
+        ? `${sumA.missPlayer || sumB.missPlayer} ضيّع ركلة جزاء هتفضل في ذكريات الجروب لفترة طويلة!`
+        : `الإيقاع كان سريع جداً النهاردة، بس آخر 10 دقايق الكل كان بيلعب على البخار!`,
+      scoreA !== scoreB
+        ? `${scoreA > scoreB ? teamNameA : teamNameB} خلّص الكلام بدري وفرض كلمته في الملعب.`
+        : `تعادل عادل خلى الفريقين يروحوا البيت من غير ما حد يزعل التاني!`,
+      `التركيز في استغلال الكرات الثابتة هيفرق جامد في الماتش اللي جاي.`,
+    ],
+    insightsA: `أداء منضبط من ${teamNameA} (${sumA.goals} أهداف، ${sumA.assists} أسيست، ${sumA.saves} تصديات).`,
+    insightsB: `روح عالية من ${teamNameB} (${sumB.goals} أهداف، ${sumB.assists} أسيست، ${sumB.saves} تصديات).`,
+    adviceA: {
+      headline: `تحليل ${teamNameA}`,
+      strength: `سجل ${sumA.goals} أهداف وصنع ${sumA.assists} فرص حاسمة.`,
+      weakness: scoreB >= 3 ? `استقبال ${scoreB} أهداف يتطلب تنظيماً دفاعياً أكبر.` : `بعض التسرع أمام المرمى.`,
+      tip: "تثبيت التشكيل واستغلال الانطلاقات المبكرة من الأطراف.",
+    },
+    adviceB: {
+      headline: `تحليل ${teamNameB}`,
+      strength: `صمود وتنظيم مع ${sumB.def} تدخلات دفاعية و${sumB.saves} تصديات.`,
+      weakness: scoreA >= 3 ? `اهتزاز الشباك ${scoreA} مرات صعّب مهمة العودة.` : `بطء نسبي في التحول الهجومي.`,
+      tip: "تقليل المساحات في العمق وزيادة التسديد من خارج المنطقة.",
+    },
+    overallMvpName: bestPlayerName || "نجم اللقاء",
+    overallMvpReason: maxGoals > 0 ? `بفضل أهدافه الحاسمة (${maxGoals}) وتأثيره القوي في النتيجة.` : "بفضل مجهوده الكبير وتأثيره في الملعب.",
+    overallMvpTeam: bestPlayerTeam || teamNameA,
+  };
+}
+
+
+// SovereignEG client — OpenAI-compatible chat completions.
+// Docs: https://backend.sovereigneg.com/v1/chat/completions (Bearer key).
+// The API key comes from the SOVEREIGN_API_KEY environment variable only.
+
+const DEFAULT_BASE_URL = "https://backend.sovereigneg.com/v1";
+const DEFAULT_MODEL = "SovereignEG/Qwen3.8-27B-FP8";
+
+export class SovereignError extends Error {
+  status: number;
+  constructor(message: string, status = 500) {
+    super(message);
+    this.name = "SovereignError";
+    this.status = status;
+  }
+}
+
+export function getSovereignConfig() {
+  return {
+    apiKey: (process.env.SOVEREIGN_API_KEY || "").trim(),
+    baseUrl: (process.env.SOVEREIGN_BASE_URL || DEFAULT_BASE_URL).trim().replace(/\/+$/, ""),
+    model: (process.env.SOVEREIGN_MODEL || DEFAULT_MODEL).trim(),
+  };
+}
+
+function extractContent(content: any): string {
+  if (typeof content === "string") return content;
+  if (Array.isArray(content)) {
+    return content
+      .map((part: any) => (typeof part === "string" ? part : part?.text || ""))
+      .join("")
+      .trim();
+  }
+  return "";
+}
+
+export interface ChatOptions {
+  system: string;
+  user: string;
+  temperature?: number;
+  maxTokens?: number;
+  timeoutMs?: number;
+}
+
+/** One chat completion against SovereignEG. Returns the raw assistant text. */
+export async function chatCompletion({
+  system,
+  user,
+  temperature = 0.2,
+  maxTokens = 800,
+  timeoutMs = 24000,
+}: ChatOptions): Promise<string> {
+  const { apiKey, baseUrl, model } = getSovereignConfig();
+
+  if (!apiKey) {
+    throw new SovereignError("SOVEREIGN_API_KEY is not set", 401);
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+  try {
+    const response = await fetch(`${baseUrl}/chat/completions`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${apiKey}`,
+      },
+      body: JSON.stringify({
+        model,
+        messages: [
+          { role: "system", content: system },
+          { role: "user", content: user },
+        ],
+        temperature,
+        max_tokens: maxTokens,
+        stream: false,
+      }),
+      signal: controller.signal,
+    });
+
+    const raw = await response.text();
+
+    if (!response.ok) {
+      throw new SovereignError(
+        `SovereignEG HTTP ${response.status}: ${raw.slice(0, 240)}`,
+        response.status
+      );
+    }
+
+    let data: any;
+    try {
+      data = JSON.parse(raw);
+    } catch {
+      throw new SovereignError(`SovereignEG returned non-JSON: ${raw.slice(0, 160)}`, 502);
+    }
+
+    const content = extractContent(data?.choices?.[0]?.message?.content);
+    if (!content) {
+      throw new SovereignError("SovereignEG returned an empty completion", 502);
+    }
+
+    return content;
+  } catch (err: any) {
+    if (err?.name === "AbortError") {
+      throw new SovereignError(`SovereignEG timed out after ${timeoutMs}ms`, 504);
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// راصد — shared server logic (works in the local Express dev server and in
+// Vercel serverless functions). All AI work goes through SovereignEG.
+
+const STAT_KEYS =
+  "goals, assists, def_con, normal_saves, penalty_saves, penalty_miss, own_goal, goal_cons";
+
+const DIALECT_GUIDE = `دليل اللهجة المصرية الكروية للمفاتيح الإحصائية:
+1. "goals" (تسجيل هدف): جاب جون، سجل جول، حط جون، هز الشباك، ركنها، جول، جون، هدف، فنش، جاب اتنين/جونين (change: 2)، هاتريك (change: 3).
+2. "assists" (صناعة هدف / أسيست): عمل اسيست، باصا، صنع، مرر، اداله الكورة، وزع، لعبها لـ، بمساعدة.
+3. "def_con" (تدخل دفاعي): قطع الكورة، افتكاك، تاكلينج، شتت، تشتيت، بلوك، دخل فيه، دافع، خطف الكورة.
+4. "normal_saves" (تصدي حارس مرمى): صد الكورة، شالها، طلعها من المقص، أنقذ، تصدي، مسك الكورة، طار عليها.
+5. "penalty_saves" (تصدي لضربة جزاء): صد بلنتي، صد ضربة جزاء، شال البلنتي، تصدى لركلة جزاء.
+6. "penalty_miss" (إضاعة ضربة جزاء): ضيع بلنتي، ضيع ضربة جزاء، شاطها برا، أهدر، البلنتي ضاع.
+7. "own_goal" (هدف عكسي): جاب جون في نفسه، هدف عكسي، هدف ذاتي، دخلها في مرماه بالغلط.
+8. "goal_cons" (استقبال هدف في الحارس): دخل فيه جون، استقبل هدف، لبس جول، شباكه اتهزت.`;
+
+const EVENTS_SYSTEM_PROMPT = `أنت خبير تحليل أحداث مباريات كرة القدم باللهجة المصرية العامية لمشروع "راصد".
+مهمتك: تحويل الكلام المنطوق (المفرَّغ إلى نص) إلى إحصائيات للاعبين المسجلين فقط.
+
+${DIALECT_GUIDE}
+
+قواعد إلزامية:
+- أعد JSON صالح فقط. ممنوع أي شرح أو Markdown أو علامات \`\`\` أو نص خارج الـJSON.
+- الشكل المطلوب حرفياً:
+{"transcription":"النص كما قيل","success":true,"unmatchedName":"","events":[{"player":"اسم من القائمة","stat":"goals","change":1,"explanation":"وصف عربي قصير"}]}
+- "stat" واحدة من: ${STAT_KEYS}.
+- "player" لازم تكون نسخة حرفية من قائمة اللاعبين المسجلة.
+- جملة فيها أكتر من لقطة = أكثر من عنصر في "events".
+- "فلان جاب جون من أسيست علان" = عنصر goals لفلان + عنصر assists لعلان.
+- لو مفيش أي لاعب من القائمة اتذكر: "success": false و"events": [] والاسم المسمع في "unmatchedName".`;
+
+function buildEventsUserPrompt(spokenText: string, players: string[]): string {
+  return `قائمة اللاعبين المسجلين في المباراة (اختر الأسماء النهائية من هذه القائمة حصراً وبنفس نصها):
+[${players.join(" | ")}]
+
+الكلام المسموع من المعلق/المسجل:
+"${spokenText}"
+
+طابق الأسماء والألقاب بمرونة (مثلاً "صلاح" → "محمد صلاح"، "مرموش" → "عمر مرموش"، "زيزو" → "أحمد سيد زيزو")، لكن اكتب في "player" الاسم النهائي كما هو في القائمة.
+احتفظ بالنص في "transcription" كما قيل بالعامية المصرية دون اختراع.`;
+}
+
+const INSIGHTS_SYSTEM_PROMPT = `أنت مقدم ومحلل استوديو كروي مصري ساخر وحماسي لمشروع "راصد".
+تكتب بالعامية المصرية، وبأسلوب خفيف الدم، مع نصائح تكتيكية حقيقية ومختصرة.
+
+قواعد إلزامية:
+- أعد JSON صالح فقط. ممنوع أي شرح أو Markdown أو \`\`\` أو نص خارج الـJSON.
+- ممنوع استخدام رموز Markdown مثل ** أو ### أو * أو _ داخل أي نص.
+- الشكل المطلوب حرفياً:
+{"matchSummary":"...","grillRoast":["...","...","..."],"insightsA":"...","insightsB":"...","adviceA":{"headline":"...","strength":"...","weakness":"...","tip":"..."},"adviceB":{"headline":"...","strength":"...","weakness":"...","tip":"..."},"overallMvpName":"...","overallMvpReason":"...","overallMvpTeam":"..."}
+- "grillRoast" من 3 إلى 4 قفشات كوميدية لطيفة.
+- اعتمد على أرقام وأسماء اللاعبين الحقيقية المذكورة في الرسالة فقط.`;
+
+function formatRoster(list: any[]): string {
+  return (list || [])
+    .map((p: any) => {
+      const s = p.stats || {};
+      return `- ${p.name}: أهداف ${s.goals || 0}, أسيست ${s.assists || 0}, دفاع ${s.def_con || 0}, تصديات ${s.normal_saves || 0}, صد جزاء ${s.penalty_saves || 0}, إضاعة جزاء ${s.penalty_miss || 0}, هدف عكسي ${s.own_goal || 0}, استقبل ${s.goal_cons || 0}`;
+    })
+    .join("\n");
+}
+
+export type HandlerResult = { status: number; json: any };
+
+function aiErrorCode(err: any): number {
+  const status = Number(err?.status);
+  if (status === 401 || status === 403) return 401;
+  if (status === 429) return 429;
+  if (status === 402) return 402;
+  return 500;
+}
+
+export function healthPayload() {
+  const { model, baseUrl, apiKey } = getSovereignConfig();
+  return {
+    status: "ok",
+    ai: "sovereigneg",
+    model,
+    baseUrl,
+    keyConfigured: Boolean(apiKey),
+    time: new Date().toISOString(),
+  };
+}
+
+/** Text (or on-device speech transcript) -> match events. */
+export async function handleProcessText(body: any): Promise<HandlerResult> {
+  const { text, players } = body || {};
+
+  if (!text || typeof text !== "string" || !text.trim()) {
+    return { status: 400, json: { error: "النص المدخل فارغ." } };
+  }
+  if (!players || !Array.isArray(players) || players.length === 0) {
+    return { status: 400, json: { error: "لا توجد قائمة لاعبين مسجلة." } };
+  }
+
+  const cleanText = text.trim();
+
+  try {
+    const raw = await chatCompletion({
+      system: EVENTS_SYSTEM_PROMPT,
+      user: buildEventsUserPrompt(cleanText, players),
+      temperature: 0.1,
+      maxTokens: 700,
+      timeoutMs: 24000,
+    });
+
+    const parsed = cleanAndParseJson(raw);
+    const finalTranscript = (parsed.transcription || "").trim() || cleanText;
+
+    if (
+      (!Array.isArray(parsed.events) || parsed.events.length === 0) &&
+      !parsed.success
+    ) {
+      const localCheck = localTextBackupParser(finalTranscript, players);
+      if (localCheck.success && localCheck.events.length > 0) {
+        return { status: 200, json: { ...localCheck, transcription: finalTranscript, source: "ai+local" } };
+      }
+    }
+
+    return {
+      status: 200,
+      json: { ...parsed, transcription: finalTranscript, source: "ai" },
+    };
+  } catch (err: any) {
+    console.warn("[/api/process-text] SovereignEG unavailable, using local parser:", err?.message);
+    const localResult = localTextBackupParser(cleanText, players);
+    return { status: 200, json: { ...localResult, source: "local" } };
+  }
+}
+
+/** Match stats -> summary, grill, tactical advice. */
+export async function handleGenerateInsights(body: any): Promise<HandlerResult> {
+  const { teamNameA, playersA, teamNameB, playersB, events } = body || {};
+
+  const nameA = teamNameA || "الفريق الأول";
+  const nameB = teamNameB || "الفريق الثاني";
+
+  try {
+    const scoreA =
+      (playersA || []).reduce((s: number, p: any) => s + (p.stats?.goals || 0), 0) +
+      (playersB || []).reduce((s: number, p: any) => s + (p.stats?.own_goal || 0), 0);
+    const scoreB =
+      (playersB || []).reduce((s: number, p: any) => s + (p.stats?.goals || 0), 0) +
+      (playersA || []).reduce((s: number, p: any) => s + (p.stats?.own_goal || 0), 0);
+
+    const formattedEvents = (events || [])
+      .map((ev: any) => `[${ev.timestamp}] ${ev.explanation} (${ev.transcription})`)
+      .join("\n");
+
+    const user = `النتيجة النهائية: ${nameA} (${scoreA}) - (${scoreB}) ${nameB}
+
+قائمة "${nameA}":
+${formatRoster(playersA)}
+
+قائمة "${nameB}":
+${formatRoster(playersB)}
+
+الأحداث المسجلة:
+${formattedEvents || "لا توجد أحداث مسجلة"}
+
+اكتب التحليل بناءً على هذه الأرقام فقط.`;
+
+    const raw = await chatCompletion({
+      system: INSIGHTS_SYSTEM_PROMPT,
+      user,
+      temperature: 0.7,
+      maxTokens: 1200,
+      timeoutMs: 26000,
+    });
+
+    const parsed = cleanAndParseJson(raw);
+    const scrub = (s: any) =>
+      typeof s === "string" ? s.replace(/\*\*/g, "").replace(/^#{1,6}\s*/gm, "").trim() : "";
+
+    return {
+      status: 200,
+      json: {
+        ...parsed,
+        matchSummary: scrub(parsed.matchSummary),
+        grillRoast: Array.isArray(parsed.grillRoast)
+          ? parsed.grillRoast.map(scrub).filter(Boolean)
+          : [],
+        insightsA: scrub(parsed.insightsA),
+        insightsB: scrub(parsed.insightsB),
+        adviceA: parsed.adviceA
+          ? {
+              headline: scrub(parsed.adviceA.headline),
+              strength: scrub(parsed.adviceA.strength),
+              weakness: scrub(parsed.adviceA.weakness),
+              tip: scrub(parsed.adviceA.tip),
+            }
+          : undefined,
+        adviceB: parsed.adviceB
+          ? {
+              headline: scrub(parsed.adviceB.headline),
+              strength: scrub(parsed.adviceB.strength),
+              weakness: scrub(parsed.adviceB.weakness),
+              tip: scrub(parsed.adviceB.tip),
+            }
+          : undefined,
+        source: "ai",
+      },
+    };
+  } catch (err: any) {
+    console.warn("[/api/generate-insights] SovereignEG unavailable, using local insights:", err?.message);
+    return {
+      status: 200,
+      json: {
+        ...localGenerateMatchInsightsDual(
+          nameA,
+          playersA || [],
+          nameB,
+          playersB || [],
+          events || []
+        ),
+        source: "local",
+      },
+    };
+  }
+}
+
+export { aiErrorCode };
+
+function readJsonBody(req: any): any {
+  const body = req?.body;
+  if (body && typeof body === "object") return body;
+  if (typeof body === "string" && body.trim()) {
+    try { return JSON.parse(body); } catch { return {}; }
+  }
+  return {};
+}
+export default async function handler(req: any, res: any) {
+  if (req.method !== "POST") return res.status(405).json({ error: "Method not allowed" });
+  const body = await readJsonBody(req);
+  const result = await handleProcessText(body);
+  return res.status(result.status).json(result.json);
+}

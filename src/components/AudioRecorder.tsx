@@ -265,7 +265,7 @@ export default function AudioRecorder({
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ text: cleaned, players }),
           },
-          5500
+          20000
         );
 
         if (response.ok) {

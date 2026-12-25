@@ -457,7 +457,7 @@ export default function App() {
           try {
             if (isOnline) {
               const controller = new AbortController();
-              const tid = setTimeout(() => controller.abort(), 5500);
+              const tid = setTimeout(() => controller.abort(), 20000);
               const response = await fetch("/api/process-text", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
@@ -480,39 +480,14 @@ export default function App() {
             result = localTextParser(item.textData, currentPlayers.map((p) => p.name));
           }
         } else if (item.type === "audio" && item.audioBase64) {
-          let backendSuccess = false;
-          try {
-            if (isOnline) {
-              const controller = new AbortController();
-              const tid = setTimeout(() => controller.abort(), 25000);
-              const response = await fetch("/api/process-audio", {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({
-                  audio: item.audioBase64,
-                  mimeType: item.mimeType || "audio/webm",
-                  players: currentPlayers.map((p) => p.name),
-                }),
-                signal: controller.signal,
-              });
-              clearTimeout(tid);
-              if (response.ok) {
-                result = await response.json();
-                backendSuccess = true;
-              }
-            }
-          } catch (e) {
-            console.warn("Synced audio backend error:", e);
-          }
-
-          if (!backendSuccess) {
-            result = {
-              transcription: "تعذر تفريغ المقطع الصوتي المعلق حالياً",
-              success: false,
-              unmatchedName: "تعذر الاتصال بالخادم أثناء مزامنة المقطع",
-              events: [],
-            };
-          }
+          // Voice is transcribed on the device now (Web Speech API), so queued
+          // audio clips are legacy entries: ask the user to retype or re-record.
+          result = {
+            transcription: "تسجيل صوتي قديم في قائمة الانتظار",
+            success: false,
+            unmatchedName: "الصوت بيتحول لنص على الجهاز — أعد تسجيل الحدث أو اكتبه",
+            events: [],
+          };
         } else {
           result = {
             transcription: "بيانات غير مكتملة",
@@ -1635,7 +1610,7 @@ ${normalized.adviceB ? `**نقطة القوة:** ${normalized.adviceB.strength}\
             className="flex items-center gap-2.5 min-w-0 cursor-pointer"
           >
             <img
-              src="/assets/aistudio/file_000000002d7881f49f17676c5775ed8e_85e1efe7.webp"
+              src="/rased-icon.webp"
               alt="راصد"
               className="w-9 h-9 rounded-xl object-cover bg-white border-2 border-slate-200 shrink-0"
             />
@@ -1686,7 +1661,7 @@ ${normalized.adviceB ? `**نقطة القوة:** ${normalized.adviceB.strength}\
             className="flex items-center gap-3 shrink-0 cursor-pointer text-right"
           >
             <img
-              src="/assets/aistudio/file_000000002d7881f49f17676c5775ed8e_85e1efe7.webp"
+              src="/rased-icon.webp"
               alt="راصد"
               className="w-10 h-10 rounded-xl object-cover bg-white border-2 border-slate-200 shrink-0"
             />

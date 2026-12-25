@@ -1,5 +1,5 @@
 import { Player, PlayerStats } from "../types";
-import { Plus, Minus, User, Shield, Download, Image as ImageIcon } from "lucide-react";
+import { Plus, Minus, User, Shield, Download, Image as ImageIcon, ChevronLeft, X } from "lucide-react";
 import { useState, useRef } from "react";
 import { toPng } from "html-to-image";
 import { calculatePlayerLiveRating, getRatingColorClass } from "../utils/playerRatings";
@@ -29,6 +29,7 @@ export default function StatsTable({
 }: StatsTableProps) {
   const cardRef = useRef<HTMLDivElement>(null);
   const [isImageExporting, setIsImageExporting] = useState(false);
+  const [openPlayerId, setOpenPlayerId] = useState<string | null>(null);
 
   const isTeamA = teamSide === "A";
   const accentHex = isTeamA ? "#15803D" : "#1D4ED8";
@@ -304,6 +305,8 @@ export default function StatsTable({
     URL.revokeObjectURL(url);
   };
 
+  const statKeys = Object.keys(statMetadata) as (keyof PlayerStats)[];
+
   return (
     <div
       ref={cardRef}
@@ -371,8 +374,140 @@ export default function StatsTable({
           <p className="text-slate-700 text-sm font-black">لا يوجد لاعبون مسجلون في هذا الفريق</p>
         </div>
       ) : (
+        <>
+        {/* Mobile-first player cards (no clipped columns, no floating buttons) */}
+        {/* Mobile: compact rows (number + name only). Tapping a row expands it in place. */}
+        <div className="md:hidden space-y-2" id="stats-mobile-cards" style={{ direction: "rtl" }}>
+          {players.map((player, index) => {
+            const isOpen = openPlayerId === player.id;
+            const liveRating = calculatePlayerLiveRating(player);
+            const ratingColors = getRatingColorClass(liveRating);
+            return (
+              <div
+                key={player.id}
+                className={`rounded-2xl border-2 bg-white overflow-hidden transition-colors ${
+                  isOpen
+                    ? isTeamA
+                      ? "border-[#4ADE80]"
+                      : "border-[#60A5FA]"
+                    : "border-slate-200"
+                }`}
+                id={`player-card-${player.id}`}
+              >
+                <button
+                  type="button"
+                  onClick={() => setOpenPlayerId(isOpen ? null : player.id)}
+                  className="w-full min-h-[56px] flex items-center justify-between gap-2 px-3 py-2.5 text-right active:bg-slate-50 transition-colors"
+                  id={`player-row-${player.id}`}
+                  aria-expanded={isOpen}
+                  aria-label={`${isOpen ? "إغلاق" : "فتح"} إحصائيات ${player.name}`}
+                >
+                  <span className="flex items-center gap-2.5 min-w-0">
+                    <span
+                      className={`w-8 h-8 shrink-0 rounded-lg ${accentBgClass} text-white font-mono font-black text-sm flex items-center justify-center`}
+                    >
+                      {index + startIndex}
+                    </span>
+                    <span className="truncate text-sm font-black text-slate-900">{player.name}</span>
+                  </span>
+                  <ChevronLeft
+                    className={`w-4 h-4 text-slate-400 shrink-0 transition-transform ${
+                      isOpen ? "-rotate-90" : ""
+                    }`}
+                  />
+                </button>
+
+                {isOpen && (
+                  <div className="border-t border-slate-200 p-2" id={`player-panel-${player.id}`}>
+                    <div className="flex items-center justify-between gap-2 px-1 pb-2">
+                      <span
+                        className={`text-[11px] px-2 py-0.5 rounded-lg font-mono font-black border ${ratingColors.bg} ${ratingColors.text} ${ratingColors.border}`}
+                      >
+                        التقييم {liveRating.toFixed(1)}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setOpenPlayerId(null)}
+                        aria-label="إغلاق"
+                        className="h-8 px-2.5 rounded-lg bg-slate-100 text-slate-700 text-[11px] font-black flex items-center gap-1 active:bg-slate-200"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                        <span>إغلاق</span>
+                      </button>
+                    </div>
+
+                    <div className="grid grid-cols-3 gap-2">
+                      {statKeys.map((statKey) => {
+                        const val = player.stats?.[statKey] || 0;
+                        const isNeg = statMetadata[statKey].isNegative;
+                        const cellTone =
+                          val > 0
+                            ? isNeg
+                              ? "bg-rose-50 border-rose-200"
+                              : isTeamA
+                              ? "bg-[#DCFCE7]/70 border-[#4ADE80]/70"
+                              : "bg-[#DBEAFE]/70 border-[#60A5FA]/70"
+                            : "bg-white border-slate-200";
+                        return (
+                          <div key={statKey} className={`rounded-xl border px-1 pt-1 pb-1.5 ${cellTone}`}>
+                            <div
+                              className={`text-center text-[10px] font-black leading-tight mb-1 ${
+                                isNeg ? "text-rose-800" : "text-slate-700"
+                              }`}
+                            >
+                              {statMetadata[statKey].ar}
+                            </div>
+                            <div className="flex items-center justify-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() => handleStatButton(player.id, statKey, -1)}
+                                disabled={val <= 0}
+                                className="w-7 h-7 rounded-md flex items-center justify-center bg-white text-slate-600 border border-slate-200 active:bg-red-50 disabled:opacity-30 disabled:cursor-not-allowed shrink-0"
+                                aria-label={`إنقاص ${statMetadata[statKey].ar}`}
+                              >
+                                <Minus className="w-3.5 h-3.5" />
+                              </button>
+                              <span
+                                className={`w-5 text-center font-mono font-black text-sm ${
+                                  val > 0 ? (isNeg ? "text-rose-700" : accentTextClass) : "text-slate-400"
+                                }`}
+                              >
+                                {val}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => handleStatButton(player.id, statKey, 1)}
+                                className="w-7 h-7 rounded-md flex items-center justify-center bg-white text-slate-700 border border-slate-200 active:bg-emerald-50 shrink-0"
+                                aria-label={`زيادة ${statMetadata[statKey].ar}`}
+                              >
+                                <Plus className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+              </div>
+            );
+          })}
+
+          <div className="rounded-2xl bg-[#0F172A] text-white px-3 py-2.5 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 shrink-0">
+              <Shield className="w-4 h-4 text-[#4ADE80] shrink-0" />
+              <span className="text-xs font-black">إجمالي الفريق</span>
+            </div>
+            <div className="flex flex-wrap justify-end gap-x-3 gap-y-1 text-[11px] font-mono font-black">
+              <span>أهداف {totals.goals}</span>
+              <span>أسيست {totals.assists}</span>
+              <span>تصدي {totals.normal_saves + totals.penalty_saves}</span>
+            </div>
+          </div>
+        </div>
+
         <div
-          className="w-full min-w-0 overflow-x-auto rounded-2xl border-2 border-slate-200"
+          className="hidden md:block w-full min-w-0 overflow-x-auto rounded-2xl border-2 border-slate-200"
           id="stats-responsive-wrapper"
         >
           <table
@@ -516,6 +651,7 @@ export default function StatsTable({
             </tbody>
           </table>
         </div>
+        </>
       )}
     </div>
   );
