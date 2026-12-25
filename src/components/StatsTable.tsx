@@ -219,9 +219,9 @@ export default function StatsTable({
       const headlineHtml = headlineStats
         .map(
           ([label, val]) => `
-            <div style="background: rgba(255,255,255,0.14); border-radius: 16px; padding: 10px 14px; text-align: center; min-width: 78px;">
-              <div style="font-family: 'JetBrains Mono', monospace; font-size: 24px; font-weight: 900; color: #FFFFFF;">${val}</div>
-              <div style="font-size: 11px; font-weight: 800; color: rgba(255,255,255,0.85);">${label}</div>
+            <div style="background: rgba(255,255,255,0.14); border-radius: 14px; padding: 8px 12px; text-align: center; min-width: 74px;">
+              <div style="font-family: 'JetBrains Mono', monospace; font-size: 22px; font-weight: 900; color: #FFFFFF;">${val}</div>
+              <div style="font-size: 10px; font-weight: 800; color: rgba(255,255,255,0.85); white-space: nowrap;">${label}</div>
             </div>
           `
         )
@@ -247,14 +247,14 @@ export default function StatsTable({
         <style>
           * { letter-spacing: normal !important; box-sizing: border-box; font-family: 'Thmanyah Sans', 'Cairo', sans-serif !important; }
         </style>
-        <div style="background: linear-gradient(135deg, #052E16, #15803D); padding: 26px 28px;">
-          <div style="display: flex; align-items: center; justify-content: space-between; gap: 18px;">
-            <div>
-              <span style="display: inline-block; background: rgba(255,255,255,0.16); border-radius: 999px; padding: 4px 12px; font-size: 11px; font-weight: 900; color: #FFFFFF;">راصد · بطاقة إحصائيات</span>
-              <h1 style="font-size: 30px; font-weight: 900; margin: 10px 0 4px 0; color: #FFFFFF;">${tName}</h1>
-              <p style="font-size: 13px; font-weight: 700; color: rgba(255,255,255,0.85); margin: 0;">${todayString} · ${players.length} لاعب</p>
+        <div style="background: linear-gradient(135deg, #052E16, #15803D); padding: 24px 26px;">
+          <div style="display: flex; align-items: center; gap: 20px;">
+            <div style="flex: 1 1 auto; min-width: 0;">
+              <span style="display: inline-block; background: rgba(255,255,255,0.16); border-radius: 999px; padding: 4px 12px; font-size: 11px; font-weight: 900; color: #FFFFFF; white-space: nowrap;">راصد · بطاقة إحصائيات</span>
+              <h1 style="font-size: 28px; line-height: 1.35; font-weight: 900; margin: 8px 0 2px 0; color: #FFFFFF; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">${tName}</h1>
+              <p style="font-size: 12px; font-weight: 700; color: rgba(255,255,255,0.85); margin: 0; white-space: nowrap;">${todayString} · ${players.length} لاعب</p>
             </div>
-            <div style="display: flex; gap: 10px;">${headlineHtml}</div>
+            <div style="flex: 0 0 auto; display: flex; gap: 8px;">${headlineHtml}</div>
           </div>
         </div>
 
@@ -281,7 +281,7 @@ export default function StatsTable({
         </div>
 
         <div style="display: flex; align-items: center; justify-content: space-between; padding: 10px 28px 20px 28px;">
-          <span style="font-size: 11px; font-weight: 800; color: #94A3B8;">أهداف · أسيست · دفاع · تصدي · صد جزاء · جزاء ضائع · عكسي · استقبل</span>
+          <span style="font-size: 10px; font-weight: 800; color: #94A3B8; white-space: nowrap;">أهداف · أسيست · دفاع · تصدي · صد جزاء · جزاء ضائع · عكسي · استقبل</span>
           <span style="font-size: 11px; font-weight: 900; color: #15803D;">rased</span>
         </div>
       `;
