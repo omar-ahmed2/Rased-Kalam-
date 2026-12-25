@@ -20,7 +20,7 @@ export default async function handler(req: any, res: any) {
       try {
         const r = await fetch(url, { headers: { Authorization: `Bearer ${apiKey}` } });
         const raw = await r.text();
-        out.push({ url, status: r.status, body: raw.slice(0, 300) });
+        out.push({ url, status: r.status, body: raw.slice(0, Number(body.limit || 300)) });
       } catch (e: any) {
         out.push({ url, status: 0, body: String(e?.message || e).slice(0, 120) });
       }
