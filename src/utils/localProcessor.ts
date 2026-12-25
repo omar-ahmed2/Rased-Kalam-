@@ -173,8 +173,35 @@ function detectStatInClause(normClause: string): { stat: string; verbLabel: stri
   return { stat: "goals", verbLabel: "سجل لقطة حاسمة" };
 }
 
-export function localTextParser(text: string, players: string[]): ParseResult {
-  const textClean = (text || "").trim();
+const SPOKEN_NUMBERS: Record<string, number> = {
+  واحد: 1, اتنين: 2, اثنين: 2, اتنان: 2, تلاته: 3, ثلاثه: 3, تلات: 3, ثلاث: 3,
+  اربعه: 4, اربع: 4, خمسه: 5, خمس: 5, سته: 6, ست: 6, سبعه: 7, سبع: 7,
+  تمانيه: 8, تمانيه_8: 8, تمانية: 8, تمن: 8, تسعه: 9, تسع: 9, عشره: 10, عشر: 10,
+  حداشر: 11, اتناشر: 12, تلاتاشر: 13, اربعتاشر: 14,
+};
+
+/** "رقم ٤" / "رقم اربعة" -> the player who wears that number in this match. */
+export function resolveSpokenNumbers(text: string, players: string[], numbers?: number[]): string {
+  if (!text) return text;
+  return text.replace(/(?:رقم|الرقم|نمره|نمرة)\s+([^\s،,.!?]+)/g, (whole, token: string) => {
+    let value: number | null = null;
+    if (/^[0-9]+$/.test(token)) {
+      value = parseInt(token, 10);
+    } else if (/^[٠-٩]+$/.test(token)) {
+      value = parseInt(token.replace(/[٠-٩]/g, (d) => String("٠١٢٣٤٥٦٧٨٩".indexOf(d))), 10);
+    } else {
+      const key = normalizeArabic(token);
+      value = SPOKEN_NUMBERS[key] ?? null;
+    }
+    if (value === null || Number.isNaN(value)) return whole;
+    const idx = numbers && numbers.length === players.length ? numbers.indexOf(value) : value - 1;
+    if (idx < 0 || idx >= players.length) return whole;
+    return players[idx];
+  });
+}
+
+export function localTextParser(text: string, players: string[], numbers?: number[]): ParseResult {
+  const textClean = resolveSpokenNumbers((text || "").trim(), players, numbers);
   if (!textClean || players.length === 0) {
     return {
       transcription: textClean,
