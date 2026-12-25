@@ -424,7 +424,7 @@ export default function StatsTable({
         </div>
 
         {players.length > 0 && (
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto sm:shrink-0">
             <button
               type="button"
               onClick={handleDownloadCSV}
