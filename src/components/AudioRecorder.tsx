@@ -377,7 +377,7 @@ export default function AudioRecorder({
 
   // Start listening by itself on the match screen (hands-free).
   useEffect(() => {
-    if (!activeMatch || !handsFree || !hasSpeechSupport) return;
+    if (!activeMatch || !handsFree) return;
     if (isRecordingRef.current) return;
     const timer = setTimeout(() => {
       if (!isRecordingRef.current) {
