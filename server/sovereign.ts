@@ -14,6 +14,38 @@ export class SovereignError extends Error {
   }
 }
 
+/**
+ * Keys are tried in order: a key that answers 402 (no credit/allowance) or 429
+ * (rate limit) goes on cooldown and the next key takes the request, so recording
+ * keeps working without anyone noticing.
+ */
+const KEY_COOLDOWN_MS: Record<number, number> = { 402: 10 * 60_000, 429: 60_000, 401: 30 * 60_000 };
+const keyCooldownUntil = new Map<string, number>();
+
+export function getSovereignKeys(): string[] {
+  const keys = [
+    process.env.SOVEREIGN_API_KEY,
+    process.env.SOVEREIGN_API_KEY_2,
+    process.env.SOVEREIGN_API_KEY_3,
+  ]
+    .map((k) => (k || "").trim())
+    .filter(Boolean);
+  return Array.from(new Set(keys));
+}
+
+function orderedKeys(): string[] {
+  const now = Date.now();
+  const all = getSovereignKeys();
+  const ready = all.filter((k) => (keyCooldownUntil.get(k) || 0) <= now);
+  // If every key is cooling down, still try them in order rather than failing flat.
+  return ready.length ? ready : all;
+}
+
+export function markKeyCooldown(key: string, status: number) {
+  const ms = KEY_COOLDOWN_MS[status] ?? 0;
+  if (ms > 0) keyCooldownUntil.set(key, Date.now() + ms);
+}
+
 export function getSovereignConfig() {
   return {
     apiKey: (process.env.SOVEREIGN_API_KEY || "").trim(),
@@ -39,7 +71,12 @@ export interface ChatOptions {
   temperature?: number;
   maxTokens?: number;
   timeoutMs?: number;
+  /** Benchmark-only override (guarded by BENCH_KEY in the handler). */
+  model?: string;
 }
+
+/** Token usage of the last chat completion (used by the benchmark endpoint). */
+export let lastChatUsage: any = null;
 
 /** One chat completion against SovereignEG. Returns the raw assistant text. */
 export async function chatCompletion({
@@ -48,66 +85,88 @@ export async function chatCompletion({
   temperature = 0.2,
   maxTokens = 800,
   timeoutMs = 24000,
+  model: modelOverride,
 }: ChatOptions): Promise<string> {
-  const { apiKey, baseUrl, model } = getSovereignConfig();
+  const cfg = getSovereignConfig();
+  const { baseUrl } = cfg;
+  const model = modelOverride || cfg.model;
+  const keys = orderedKeys();
 
-  if (!apiKey) {
+  if (!keys.length) {
     throw new SovereignError("SOVEREIGN_API_KEY is not set", 401);
   }
 
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  let lastError: any = null;
 
-  try {
-    const response = await fetch(`${baseUrl}/chat/completions`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${apiKey}`,
-      },
-      body: JSON.stringify({
-        model,
-        messages: [
-          { role: "system", content: system },
-          { role: "user", content: user },
-        ],
-        temperature,
-        max_tokens: maxTokens,
-        stream: false,
-      }),
-      signal: controller.signal,
-    });
-
-    const raw = await response.text();
-
-    if (!response.ok) {
-      throw new SovereignError(
-        `SovereignEG HTTP ${response.status}: ${raw.slice(0, 240)}`,
-        response.status
-      );
-    }
-
-    let data: any;
+  for (const apiKey of keys) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
-      data = JSON.parse(raw);
-    } catch {
-      throw new SovereignError(`SovereignEG returned non-JSON: ${raw.slice(0, 160)}`, 502);
-    }
+      const response = await fetch(`${baseUrl}/chat/completions`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${apiKey}`,
+        },
+        body: JSON.stringify({
+          model,
+          messages: [
+            { role: "system", content: system },
+            { role: "user", content: user },
+          ],
+          temperature,
+          max_tokens: maxTokens,
+          stream: false,
+        }),
+        signal: controller.signal,
+      });
 
-    const content = extractContent(data?.choices?.[0]?.message?.content);
-    if (!content) {
-      throw new SovereignError("SovereignEG returned an empty completion", 502);
-    }
+      const raw = await response.text();
 
-    return content;
-  } catch (err: any) {
-    if (err?.name === "AbortError") {
-      throw new SovereignError(`SovereignEG timed out after ${timeoutMs}ms`, 504);
+      if (!response.ok) {
+        markKeyCooldown(apiKey, response.status);
+        const err = new SovereignError(
+          `SovereignEG HTTP ${response.status}: ${raw.slice(0, 240)}`,
+          response.status
+        );
+        lastError = err;
+        if (response.status === 401 || response.status === 402 || response.status === 429) {
+          continue;
+        }
+        throw err;
+      }
+
+      let data: any;
+      try {
+        data = JSON.parse(raw);
+      } catch {
+        throw new SovereignError(`SovereignEG returned non-JSON: ${raw.slice(0, 160)}`, 502);
+      }
+
+      lastChatUsage = data?.usage || null;
+
+      const content = extractContent(data?.choices?.[0]?.message?.content);
+      if (!content) {
+        lastError = new SovereignError("SovereignEG returned an empty completion", 502);
+        continue;
+      }
+      return content;
+    } catch (err: any) {
+      if (err?.name === "AbortError") {
+        lastError = new SovereignError(`SovereignEG timed out after ${timeoutMs}ms`, 504);
+        continue;
+      }
+      lastError = err;
+      if (err instanceof SovereignError && (err.status === 401 || err.status === 402 || err.status === 429)) {
+        continue;
+      }
+      throw err;
+    } finally {
+      clearTimeout(timer);
     }
-    throw err;
-  } finally {
-    clearTimeout(timer);
   }
+
+  throw lastError || new SovereignError("SovereignEG unavailable", 502);
 }
 
 // ---------------------------------------------------------------------------

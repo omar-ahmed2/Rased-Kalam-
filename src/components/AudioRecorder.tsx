@@ -325,6 +325,21 @@ export default function AudioRecorder({
   };
 
   // Every spoken or typed sentence goes into the queue and is analysed one by one.
+  // Daily AI allowance ran out: keep the sentences queued and try again later
+  // instead of failing silently or recording anything wrong.
+  const [autoRetryAt, setAutoRetryAt] = useState<number | null>(null);
+  useEffect(() => {
+    if (!autoRetryAt) return;
+    const wait = Math.max(1000, autoRetryAt - Date.now());
+    const timer = setTimeout(() => {
+      setCaptureLog((prev) =>
+        prev.map((i) => (i.status === "error" && (i.note || "").includes("البدل اليومي") ? { ...i, status: "pending" } : i))
+      );
+      setAutoRetryAt(null);
+    }, wait);
+    return () => clearTimeout(timer);
+  }, [autoRetryAt]);
+
   const submitTextToAi = async (textVal: string) => {
     const cleaned = textVal.trim();
     if (!cleaned) return;
@@ -384,11 +399,15 @@ export default function AudioRecorder({
             i.id === next.id
               ? {
                   ...i,
-                  status: result.backendFailed || result.source === "local" ? "error" : "unknown",
-                  note:
-                    result.backendFailed || result.source === "local"
-                      ? "الـAI مش متاح أو اتأخر — اضغط إعادة"
-                      : result.unmatchedName || "مش مفهوم",
+                  status:
+                    result.quotaExhausted || result.backendFailed || result.source === "local"
+                      ? "error"
+                      : "unknown",
+                  note: result.quotaExhausted
+                    ? "البدل اليومي للتحليل خلص — الكيو مستني وهيحاول تلقائيًا بعد شوية"
+                    : result.backendFailed || result.source === "local"
+                    ? "الـAI مش متاح أو اتأخر — اضغط إعادة"
+                    : result.unmatchedName || "مش مفهوم",
                 }
               : i
           )
@@ -397,6 +416,10 @@ export default function AudioRecorder({
         setCaptureLog((prev) =>
           prev.map((i) => (i.id === next.id ? { ...i, status: "error", note: "فشل التحليل" } : i))
         );
+      }
+
+      if (result?.quotaExhausted) {
+        setAutoRetryAt(Date.now() + 15 * 60_000);
       }
 
       setActiveOperations((n) => Math.max(0, n - 1));

@@ -1,3 +1,6 @@
+// راصد — shared server logic (works in the local Express dev server and in
+// Vercel serverless functions). All AI work goes through SovereignEG.
+
 // Pure parsing / fallback helpers for راصد (no external AI calls).
 // Extracted from the original server.ts so both the dev server and the
 // Vercel serverless functions can share them.
@@ -402,6 +405,38 @@ export class SovereignError extends Error {
   }
 }
 
+/**
+ * Keys are tried in order: a key that answers 402 (no credit/allowance) or 429
+ * (rate limit) goes on cooldown and the next key takes the request, so recording
+ * keeps working without anyone noticing.
+ */
+const KEY_COOLDOWN_MS: Record<number, number> = { 402: 10 * 60_000, 429: 60_000, 401: 30 * 60_000 };
+const keyCooldownUntil = new Map<string, number>();
+
+export function getSovereignKeys(): string[] {
+  const keys = [
+    process.env.SOVEREIGN_API_KEY,
+    process.env.SOVEREIGN_API_KEY_2,
+    process.env.SOVEREIGN_API_KEY_3,
+  ]
+    .map((k) => (k || "").trim())
+    .filter(Boolean);
+  return Array.from(new Set(keys));
+}
+
+function orderedKeys(): string[] {
+  const now = Date.now();
+  const all = getSovereignKeys();
+  const ready = all.filter((k) => (keyCooldownUntil.get(k) || 0) <= now);
+  // If every key is cooling down, still try them in order rather than failing flat.
+  return ready.length ? ready : all;
+}
+
+export function markKeyCooldown(key: string, status: number) {
+  const ms = KEY_COOLDOWN_MS[status] ?? 0;
+  if (ms > 0) keyCooldownUntil.set(key, Date.now() + ms);
+}
+
 export function getSovereignConfig() {
   return {
     apiKey: (process.env.SOVEREIGN_API_KEY || "").trim(),
@@ -427,7 +462,12 @@ export interface ChatOptions {
   temperature?: number;
   maxTokens?: number;
   timeoutMs?: number;
+  /** Benchmark-only override (guarded by BENCH_KEY in the handler). */
+  model?: string;
 }
+
+/** Token usage of the last chat completion (used by the benchmark endpoint). */
+export let lastChatUsage: any = null;
 
 /** One chat completion against SovereignEG. Returns the raw assistant text. */
 export async function chatCompletion({
@@ -436,66 +476,88 @@ export async function chatCompletion({
   temperature = 0.2,
   maxTokens = 800,
   timeoutMs = 24000,
+  model: modelOverride,
 }: ChatOptions): Promise<string> {
-  const { apiKey, baseUrl, model } = getSovereignConfig();
+  const cfg = getSovereignConfig();
+  const { baseUrl } = cfg;
+  const model = modelOverride || cfg.model;
+  const keys = orderedKeys();
 
-  if (!apiKey) {
+  if (!keys.length) {
     throw new SovereignError("SOVEREIGN_API_KEY is not set", 401);
   }
 
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  let lastError: any = null;
 
-  try {
-    const response = await fetch(`${baseUrl}/chat/completions`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${apiKey}`,
-      },
-      body: JSON.stringify({
-        model,
-        messages: [
-          { role: "system", content: system },
-          { role: "user", content: user },
-        ],
-        temperature,
-        max_tokens: maxTokens,
-        stream: false,
-      }),
-      signal: controller.signal,
-    });
-
-    const raw = await response.text();
-
-    if (!response.ok) {
-      throw new SovereignError(
-        `SovereignEG HTTP ${response.status}: ${raw.slice(0, 240)}`,
-        response.status
-      );
-    }
-
-    let data: any;
+  for (const apiKey of keys) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
-      data = JSON.parse(raw);
-    } catch {
-      throw new SovereignError(`SovereignEG returned non-JSON: ${raw.slice(0, 160)}`, 502);
-    }
+      const response = await fetch(`${baseUrl}/chat/completions`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${apiKey}`,
+        },
+        body: JSON.stringify({
+          model,
+          messages: [
+            { role: "system", content: system },
+            { role: "user", content: user },
+          ],
+          temperature,
+          max_tokens: maxTokens,
+          stream: false,
+        }),
+        signal: controller.signal,
+      });
 
-    const content = extractContent(data?.choices?.[0]?.message?.content);
-    if (!content) {
-      throw new SovereignError("SovereignEG returned an empty completion", 502);
-    }
+      const raw = await response.text();
 
-    return content;
-  } catch (err: any) {
-    if (err?.name === "AbortError") {
-      throw new SovereignError(`SovereignEG timed out after ${timeoutMs}ms`, 504);
+      if (!response.ok) {
+        markKeyCooldown(apiKey, response.status);
+        const err = new SovereignError(
+          `SovereignEG HTTP ${response.status}: ${raw.slice(0, 240)}`,
+          response.status
+        );
+        lastError = err;
+        if (response.status === 401 || response.status === 402 || response.status === 429) {
+          continue;
+        }
+        throw err;
+      }
+
+      let data: any;
+      try {
+        data = JSON.parse(raw);
+      } catch {
+        throw new SovereignError(`SovereignEG returned non-JSON: ${raw.slice(0, 160)}`, 502);
+      }
+
+      lastChatUsage = data?.usage || null;
+
+      const content = extractContent(data?.choices?.[0]?.message?.content);
+      if (!content) {
+        lastError = new SovereignError("SovereignEG returned an empty completion", 502);
+        continue;
+      }
+      return content;
+    } catch (err: any) {
+      if (err?.name === "AbortError") {
+        lastError = new SovereignError(`SovereignEG timed out after ${timeoutMs}ms`, 504);
+        continue;
+      }
+      lastError = err;
+      if (err instanceof SovereignError && (err.status === 401 || err.status === 402 || err.status === 429)) {
+        continue;
+      }
+      throw err;
+    } finally {
+      clearTimeout(timer);
     }
-    throw err;
-  } finally {
-    clearTimeout(timer);
   }
+
+  throw lastError || new SovereignError("SovereignEG unavailable", 502);
 }
 
 // ---------------------------------------------------------------------------
@@ -579,71 +641,84 @@ export async function geminiChatCompletion({
   }
 }
 
-// راصد — shared server logic (works in the local Express dev server and in
-// Vercel serverless functions). All AI work goes through SovereignEG.
-
 const STAT_KEYS =
   "goals, assists, def_con, normal_saves, penalty_saves, penalty_miss, own_goal, goal_cons";
 
-const DIALECT_GUIDE = `دليل اللهجة المصرية الكروية للمفاتيح الإحصائية (كل الصيغ دي لازم تتحول لنفس المفتاح):
-1. "goals" (هدف): جاب جون، سجل هدف، حط جون، هز الشباك، جول، جون، هدف، فنش، ركنها.
-2. "assists" (أسيست): عمل أسيست، صنع الهدف، باصا، مرر، اداله الكورة، وزع، بمساعدة.
-3. "def_con" (دفاع): عمل دفاع، مساهمة دفاعية، ديفينس، قطع كورة، شال كورة، تدخل دفاعي، افتكاك، تاكلينج، شتت، بلوك، خطف.
-4. "normal_saves" (تصدي حارس): عمل تصدي، صد كورة، سد كورة، أنقذ، شالها، طلعها من المقص.
-5. "penalty_saves" (تصدي لضربة جزاء): عمل تصدي لضربة جزاء، عمل تصدي لضربات الجزاء، صد ضربة جزاء، صد بلنتي، شال البلنتي.
-6. "penalty_miss" (ضيع ضربة جزاء): ضيع ضربة جزاء، ضيع بلنتي، أهدر ضربة جزاء، شاطها برا.
-7. "own_goal" (هدف عكسي): جاب جون في نفسه، هدف عكسي، هدف ذاتي، دخلها في مرماه بالغلط.
-8. "goal_cons" (استقبل هدف في الحارس): دخل فيه جون، دخل فيه جون من ضربة جزاء، استقبل هدف، لبس جول، شباكه اتهزت.
+const EVENTS_SYSTEM_PROMPT = `أنت محلل أحداث مباريات كرة بالعامية المصرية لمشروع "راصد". حوّل الكلام المنطوق لإحصائيات للاعبين المسجلين فقط.
 
-قواعد إضافية:
-- "سد كورة" و"صد كورة" و"السد" كلها = "normal_saves"، لأن التعرف على الكلام بيكتب صد على إنها سد.
-- "ضربة جزاء" و"بلنتي" و"بنلتي" نفس المعنى، اقبلهم كلهم.
-- جون من ضربة جزاء = "goals" عادي (مش مفتاح منفصل)، ولو الحارس مذكور في نفس الجملة يتسجل له "goal_cons".
-- العدد: "عمل اتنين دفاع" = change 2، "عمل تلاتة تصدي" = change 3، "جاب جونين" = change 2، "هاتريك" = change 3. أي عدد قبل الإحصائية بيتحول لـ"change" للحدث ده.`;
+مفاتيح الإحصاء:
+goals: جاب جون، سجل، حط جون، هز الشباك، جونين=2، هاتريك=3
+assists: أسيست، صنع الهدف، باصا، مرر، اداله الكورة
+def_con: دفاع، مساهمة دفاعية، ديفينس، قطع كورة، شال كورة، تدخل دفاعي، تاكلينج، شتت
+normal_saves: تصدي، صد كورة، سد كورة، أنقذ، شالها
+penalty_saves: صد ضربة جزاء، صد بلنتي، شال البلنتي، تصدي لضربات الجزاء
+penalty_miss: ضيع ضربة جزاء، ضيع بلنتي، أهدر
+own_goal: هدف عكسي، جاب جون في نفسه
+goal_cons: دخل فيه جون، استقبل هدف، لبس جول
 
-const EVENTS_SYSTEM_PROMPT = `أنت خبير تحليل أحداث مباريات كرة القدم باللهجة المصرية العامية لمشروع "راصد".
-مهمتك: تحويل الكلام المنطوق (المفرَّغ إلى نص) إلى إحصائيات للاعبين المسجلين فقط.
-
-${DIALECT_GUIDE}
-
-قواعد إلزامية:
-- أعد JSON صالح فقط. ممنوع أي شرح أو Markdown أو علامات \`\`\` أو نص خارج الـJSON.
-- الشكل المطلوب حرفياً:
-{"transcription":"النص كما قيل","success":true,"unmatchedName":"","events":[{"player":"اسم من القائمة","stat":"goals","change":1,"explanation":"وصف عربي قصير"}]}
-- "stat" واحدة من: ${STAT_KEYS}.
-- "player" لازم تكون نسخة حرفية من قائمة اللاعبين المسجلة.
-- جملة فيها أكتر من لقطة = أكثر من عنصر في "events".
-- "فلان جاب جون من أسيست علان" = عنصر goals لفلان + عنصر assists لعلان.
-- العدد اللي في الجملة بيتحول لـ"change": "عمل اتنين دفاع" = def_con change 2، "عمل تلاتة تصدي" = normal_saves change 3، "جاب جونين" = goals change 2.
-- ضربة الجزاء بتتسجل من الناحيتين لو الاتنين مذكورين:
-  * "رقم ٥ جاب جون ضربة جزاء" والحارس مذكور معاه = عنصر goals لصاحب الرقم ٥ + عنصر goal_cons للحارس (استقبل).
-  * "رقم ٦ ضيع ضربة جزاء" والحارس مذكور = عنصر penalty_miss لصاحب الرقم ٦ + عنصر penalty_saves للحارس.
-  * لو الحارس مش مذكور في الجملة، سجل الحدث الأساسي بس ومتخترعش حارس.
-- لو مفيش أي لاعب من القائمة اتذكر: "success": false و"events": [] والاسم المسمع في "unmatchedName".
-- المعلق بيقول أرقام اللاعبين كتير بدل أسمائهم: "رقم ٥ جاب جون"، "أسيست رقم اتنين"، "رقم ٣ ورقم ٤ بينهم تمريرة".
-  * كل لاعب في القائمة له رقم مكتوب جانب اسمه. أي إشارة لرقم لازم تتحول للاعب صاحب الرقم ده من القائمة، وتكتب في "player" اسمه النهائي مش الرقم.
-  * الأرقام ممكن تكون مكتوبة (5) أو عربية-هندية (٥) أو منطوقة بالحروف: واحد، اتنين، تلاتة، أربعة، خمسة، ستة، سبعة، تمانية، تسعة، عشرة، حداشر، اتناشر، تلاتاشر، أربعتاشر (وكذلك: الأول، التاني، التالت...).
-  * لو الرقم مش موجود في القائمة (أكبر من آخر رقم فيها) متخترعش لاعب ومتسجلش الحدث؛ ضيفه في "unmatchedName" ولو مفيش أي حدث صالح خلي "success": false.
-  * "رقم ٣ ورقم ٤ بينهم تمريرة" = لاعب ٣ صنع أسيست للاعب ٤: عنصر assists للاعب ٣ + عنصر goals للاعب ٤.`;
+قواعد:
+- العدد قبل الإحصائية = c: "اتنين دفاع" c=2، "تلاتة تصدي" c=3، "جونين" c=2.
+- جون من ضربة جزاء = goals. لو الحارس مذكور في نفس الجملة سجّل له goal_cons كمان. ضيع جزاء والحارس مذكور = penalty_miss لصاحب الرقم + penalty_saves للحارس. لو الحارس مش مذكور متخترعش حد.
+- "رقم X" معناها اللاعب صاحب الرقم X في القائمة (X مكتوب أو عربي أو بالحروف: واحد..أربعتاشر، الأول..الرابع عشر). رقم مش في القائمة: متسجلش ومتخترعش لاعب، وحطه في u.
+- جملة فيها أكتر من لقطة = أكتر من عنصر في e.
+- أعد JSON صالح فقط، بدون أي شرح أو Markdown، بالشكل:
+{"t":"النص كما قيل","ok":true,"u":"","e":[{"p":"اسم حرفي من القائمة","k":"goals","c":1}]}
+- لو مفيش أي لاعب من القائمة: {"t":"النص","ok":false,"u":"الاسم المسمع","e":[]}`;
 
 function buildEventsUserPrompt(spokenText: string, players: string[], numbers?: number[]): string {
   const roster = players
     .map((name, i) => {
       const num = numbers && numbers.length === players.length ? numbers[i] : i + 1;
-      return `${num}. ${name}`;
+      return `${num}=${name}`;
     })
-    .join("\n");
+    .join(" | ");
 
-  return `قائمة اللاعبين المسجلين في المباراة، وكل لاعب مكتوب جنبه رقمه في الماتش (اختر الأسماء النهائية من هذه القائمة حصراً وبنفس نصها):
-${roster}
+  return `اللاعبون (رقم=اسم): ${roster}
 
-أرقام اللاعبين ثابتة: أي "رقم كذا" في الكلام معناه اللاعب صاحب الرقم ده من القائمة فوق (مش رقم القميص ولا أي حاجة تانية).
+الجملة: "${spokenText}"
 
-الكلام المسموع من المعلق/المسجل:
-"${spokenText}"
+p لازم يكون الاسم النهائي من القائمة حرفيًا (طابق الألقاب: صلاح→محمد صلاح، مرموش→عمر مرموش، زيزو→أحمد سيد زيزو).`;
+}
 
-طابق الأسماء والألقاب بمرونة (مثلاً "صلاح" → "محمد صلاح"، "مرموش" → "عمر مرموش"، "زيزو" → "أحمد سيد زيزو")، وطابق الأرقام (مكتوبة أو عربية أو منطوقة بالحروف) على أرقام القائمة فوق، لكن اكتب في "player" الاسم النهائي كما هو في القائمة.
-احتفظ بالنص في "transcription" كما قيل بالعامية المصرية دون اختراع.`;
+/** Accepts the compact shape {t,ok,u,e:[{p,k,c}]} or the legacy long shape. */
+function normalizeEventsJson(parsed: any, fallbackText: string) {
+  const rawEvents = Array.isArray(parsed?.e)
+    ? parsed.e
+    : Array.isArray(parsed?.events)
+    ? parsed.events
+    : [];
+  const events = rawEvents
+    .map((ev: any) => {
+      const player = String(ev?.p ?? ev?.player ?? "").trim();
+      const stat = String(ev?.k ?? ev?.stat ?? "").trim();
+      const change = Number(ev?.c ?? ev?.change ?? 1) || 1;
+      if (!player || !stat) return null;
+      return { player, stat, change, explanation: String(ev?.explanation || describeEvent(player, stat, change)) };
+    })
+    .filter(Boolean) as any[];
+
+  return {
+    transcription: String(parsed?.t ?? parsed?.transcription ?? "").trim() || fallbackText,
+    success: events.length > 0 ? true : Boolean(parsed?.ok ?? parsed?.success),
+    unmatchedName: String(parsed?.u ?? parsed?.unmatchedName ?? "").trim(),
+    events,
+  };
+}
+
+const STAT_AR: Record<string, string> = {
+  goals: "جون",
+  assists: "أسيست",
+  def_con: "دفاع",
+  normal_saves: "تصدي",
+  penalty_saves: "صد ضربة جزاء",
+  penalty_miss: "ضيع ضربة جزاء",
+  own_goal: "هدف عكسي",
+  goal_cons: "استقبل جون",
+};
+
+function describeEvent(player: string, stat: string, change: number): string {
+  const label = STAT_AR[stat] || stat;
+  return change > 1 ? `${player} عمل ${label} ×${change}` : `${player} — ${label}`;
 }
 
 const INSIGHTS_SYSTEM_PROMPT = `أنت مقدم ومحلل استوديو كروي مصري ساخر وحماسي لمشروع "راصد".
@@ -708,54 +783,71 @@ export async function handleProcessText(body: any): Promise<HandlerResult> {
   const cleanText = text.trim();
   const analysisText = normalizeSpokenText(cleanText);
 
+  // Benchmark-only: lets a guarded caller try another model without a redeploy.
+  const benchModel =
+    process.env.BENCH_KEY && body?.benchKey === process.env.BENCH_KEY
+      ? String(body?.benchModel || "")
+      : "";
+
   const prompt = {
     system: EVENTS_SYSTEM_PROMPT,
     user: buildEventsUserPrompt(analysisText, players, numbers),
     temperature: 0.1,
-    maxTokens: 700,
+    maxTokens: 260,
   };
 
   let raw = "";
   let provider: "ai" | "gemini" = "ai";
 
   try {
-    raw = await chatCompletion({ ...prompt, timeoutMs: 24000 });
+    raw = await chatCompletion({ ...prompt, timeoutMs: 24000, model: benchModel || undefined });
   } catch (err: any) {
     console.warn("[/api/process-text] SovereignEG unavailable, trying Gemini:", err?.message);
     try {
       raw = await geminiChatCompletion({ ...prompt, timeoutMs: 15000 });
       provider = "gemini";
     } catch (err2: any) {
+      const quota = [err, err2].some((e: any) => e?.status === 402 || e?.status === 429);
+      if (quota) {
+        return {
+          status: 200,
+          json: {
+            transcription: cleanText,
+            success: false,
+            unmatchedName: "",
+            events: [],
+            quotaExhausted: true,
+            source: "none",
+          },
+        };
+      }
       console.warn("[/api/process-text] Gemini unavailable too, using local parser:", err2?.message);
       const localResult = localTextBackupParser(analysisText, players, numbers);
       return { status: 200, json: { ...localResult, source: "local" } };
     }
   }
 
-  let parsed: any = {};
+  let parsedRaw: any = {};
   try {
-    parsed = cleanAndParseJson(raw);
+    parsedRaw = cleanAndParseJson(raw);
   } catch {
-    parsed = {};
+    parsedRaw = {};
   }
-  const finalTranscript = (parsed.transcription || "").trim() || cleanText;
+  const parsed = normalizeEventsJson(parsedRaw, cleanText);
+  const finalTranscript = parsed.transcription || cleanText;
 
-  const hasEvents = Array.isArray(parsed.events) && parsed.events.length > 0;
+  const hasEvents = parsed.events.length > 0;
 
   // The primary provider understood nothing: give the second provider a chance
   // before dropping to the local parser.
   if (!hasEvents && !parsed.success && provider === "ai") {
     try {
       const raw2 = await geminiChatCompletion({ ...prompt, timeoutMs: 15000 });
-      const parsed2 = cleanAndParseJson(raw2);
-      if (Array.isArray(parsed2.events) && parsed2.events.length > 0) {
+      const parsed2 = normalizeEventsJson(cleanAndParseJson(raw2), finalTranscript);
+      if (parsed2.events.length > 0) {
         return {
           status: 200,
-          json: {
-            ...parsed2,
-            transcription: (parsed2.transcription || "").trim() || finalTranscript,
-            source: "gemini",
-          },
+          json: { ...parsed2, source: "gemini" },
         };
       }
     } catch {
@@ -770,7 +862,12 @@ export async function handleProcessText(body: any): Promise<HandlerResult> {
 
   return {
     status: 200,
-    json: { ...parsed, transcription: finalTranscript, source: provider },
+    json: {
+      ...parsed,
+      transcription: finalTranscript,
+      source: provider,
+      ...(benchModel ? { bench: { model: benchModel, usage: lastChatUsage, raw: String(raw || "").slice(0, 700) } } : {}),
+    },
   };
 }
 
