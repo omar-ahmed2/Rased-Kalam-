@@ -221,6 +221,15 @@ export default function App() {
     safeStorageGetString("kawera_team_name_b", "عمالقة الهضاب")
   );
 
+  // شكل الماتش: فريق واحد (تركيز على فريقك) أو فريقين. وعدد اللاعبين اختياري (٥–٧).
+  const [matchMode, setMatchMode] = useState<"single" | "dual">(() =>
+    safeStorageGetString("kawera_match_mode", "dual") === "single" ? "single" : "dual"
+  );
+  const [teamSize, setTeamSize] = useState<number>(() => {
+    const v = parseInt(safeStorageGetString("kawera_team_size", "7"), 10);
+    return v === 5 || v === 6 || v === 7 ? v : 7;
+  });
+
   const [playersA, setPlayersA] = useState<Player[]>(() => {
     const a = safeStorageGet<Player[]>("kawera_players_a", []);
     if (Array.isArray(a) && a.length > 0) return a;
@@ -327,6 +336,14 @@ export default function App() {
   useEffect(() => {
     safeStorageSet("kawera_team_name_b", teamNameB);
   }, [teamNameB]);
+
+  useEffect(() => {
+    safeStorageSet("kawera_match_mode", matchMode);
+  }, [matchMode]);
+
+  useEffect(() => {
+    safeStorageSet("kawera_team_size", String(teamSize));
+  }, [teamSize]);
 
   useEffect(() => {
     safeStorageSet("kawera_players_a", playersA);
@@ -578,28 +595,45 @@ export default function App() {
   }, [isOnline, offlineQueue.length]);
 
   const handleLoadDemoPlayers = () => {
-    const demoArrayA: Player[] = INITIAL_DEMO_PLAYERS_A.map((name, i) => ({
+    const demoArrayA: Player[] = INITIAL_DEMO_PLAYERS_A.slice(0, teamSize).map((name, i) => ({
       id: `player-A-${Date.now()}-${i}`,
       name,
       stats: initialStats(),
     }));
-    const demoArrayB: Player[] = INITIAL_DEMO_PLAYERS_B.map((name, i) => ({
-      id: `player-B-${Date.now()}-${i}`,
-      name,
-      stats: initialStats(),
-    }));
+    const demoArrayB: Player[] = (matchMode === "single" ? [] : INITIAL_DEMO_PLAYERS_B.slice(0, teamSize)).map(
+      (name, i) => ({
+        id: `player-B-${Date.now()}-${i}`,
+        name,
+        stats: initialStats(),
+      })
+    );
     setPlayersA(demoArrayA);
     setPlayersB(demoArrayB);
-    showToast("success", "تم تحميل تشكيلة الفريقين الجاهزة بنجاح.");
+    showToast(
+      "success",
+      matchMode === "single" ? "تم تحميل تشكيلة فريقك الجاهزة." : "تم تحميل تشكيلة الفريقين الجاهزة بنجاح."
+    );
   };
 
   const handleStartMatch = () => {
-    if (!teamNameA.trim() || !teamNameB.trim()) {
+    const single = matchMode === "single";
+    if (!teamNameA.trim()) {
+      showToast("error", "اكتب اسم الفريق الأول الأول.");
+      return;
+    }
+    if (!single && !teamNameB.trim()) {
       showToast("error", "يرجى إدخال اسم الفريق الأول والفريق الثاني أولاً.");
       return;
     }
-    if (playersA.length === 0 && playersB.length === 0) {
+    if (single && !teamNameB.trim()) {
+      setTeamNameB("الخصم");
+    }
+    if (single ? playersA.length === 0 : playersA.length === 0 && playersB.length === 0) {
       showToast("error", "يرجى إضافة لاعب واحد على الأقل أو استخدام التشكيلة الجاهزة.");
+      return;
+    }
+    if (!single && playersB.length === 0) {
+      showToast("error", "في ماتش الفريقين لازم تضيف لاعبين للفريق التاني، أو حوّل لماتش فريق واحد.");
       return;
     }
     playWhistle();
@@ -612,6 +646,15 @@ export default function App() {
   const handleAddPlayer = (teamId: "A" | "B", nameInputValue: string) => {
     const cleaned = nameInputValue.trim();
     if (!cleaned) return;
+
+    const currentCount = teamId === "A" ? playersA.length : playersB.length;
+    if (currentCount >= teamSize) {
+      showToast(
+        "error",
+        `الحد ${teamSize} لاعبين للفريق. غيّر العدد من اختيار عدد اللاعبين فوق لو محتاج.`
+      );
+      return;
+    }
 
     const allPlayersCombined = [...playersA, ...playersB];
     if (allPlayersCombined.some((p) => p.name.trim() === cleaned)) {
@@ -2038,8 +2081,93 @@ ${normalized.adviceB ? `**نقطة القوة:** ${normalized.adviceB.strength}\
                     </div>
                   </div>
 
+                  {/* Match shape: one team or two, and optional team size (5-7) */}
+                  <div
+                    className="bg-white border-2 border-[#E2E8F0] rounded-3xl p-4 sm:p-5 space-y-4"
+                    id="match-shape-controls"
+                  >
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                      <div>
+                        <span className="block text-xs font-black text-slate-900 mb-2">
+                          شكل الماتش
+                        </span>
+                        <div className="grid grid-cols-2 gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setMatchMode("single")}
+                            className={`min-h-[44px] px-3 rounded-2xl text-xs sm:text-sm font-black cursor-pointer transition-colors border-2 ${
+                              matchMode === "single"
+                                ? "bg-[#16A34A] border-[#16A34A] text-white"
+                                : "bg-white border-[#E2E8F0] text-slate-700 hover:border-[#16A34A]"
+                            }`}
+                          >
+                            فريق واحد
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setMatchMode("dual")}
+                            className={`min-h-[44px] px-3 rounded-2xl text-xs sm:text-sm font-black cursor-pointer transition-colors border-2 ${
+                              matchMode === "dual"
+                                ? "bg-[#0F172A] border-[#0F172A] text-white"
+                                : "bg-white border-[#E2E8F0] text-slate-700 hover:border-[#0F172A]"
+                            }`}
+                          >
+                            فريقين
+                          </button>
+                        </div>
+                      </div>
+
+                      <div>
+                        <span className="block text-xs font-black text-slate-900 mb-2">
+                          عدد اللاعبين في الفريق{" "}
+                          <span className="text-slate-400 font-bold">(اختياري)</span>
+                        </span>
+                        <div className="grid grid-cols-3 gap-2">
+                          {[5, 6, 7].map((n) => (
+                            <button
+                              key={n}
+                              type="button"
+                              onClick={() => setTeamSize(n)}
+                              className={`min-h-[44px] px-3 rounded-2xl text-sm font-black font-mono cursor-pointer transition-colors border-2 ${
+                                teamSize === n
+                                  ? "bg-[#0F172A] border-[#0F172A] text-white"
+                                  : "bg-white border-[#E2E8F0] text-slate-700 hover:border-[#0F172A]"
+                              }`}
+                            >
+                              {n}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    </div>
+
+                    <p className="text-[11px] font-bold text-slate-500 leading-relaxed">
+                      {matchMode === "single"
+                        ? "ماتش فريق واحد: سجّل إحصائيات فريقك بس، واسم الخصم للنتيجة فقط."
+                        : "ماتش فريقين: الفريق الأول أرقامه ١–٧ والتاني ٨–١٤. لو الفريق أصغر من العدد، آخر أرقام هتفضل فاضية."}
+                    </p>
+
+                    {matchMode === "single" && (
+                      <div>
+                        <label className="block text-xs font-black text-slate-900 mb-1.5">
+                          اسم الخصم (اختياري)
+                        </label>
+                        <input
+                          type="text"
+                          value={teamNameB}
+                          onChange={(e) => setTeamNameB(e.target.value)}
+                          placeholder="مثلاً: فريق الشارع"
+                          className="w-full min-h-[44px] px-3.5 py-2.5 rounded-2xl bg-white border-2 border-[#E2E8F0] text-slate-900 font-bold text-sm focus:outline-none focus:border-[#0F172A] transition-colors"
+                        />
+                      </div>
+                    )}
+                  </div>
+
                   {/* Row 2: Dual Saturated Color-Blocked Team Roster Bento Cards (No Inner Scroll Traps) */}
-                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-4" id="dual-setup-grid">
+                  <div
+                    className={`grid grid-cols-1 ${matchMode === "dual" ? "lg:grid-cols-2" : ""} gap-4`}
+                    id="dual-setup-grid"
+                  >
                     {/* Team A Saturated Mint Bento Card */}
                     <div className="bg-[#DCFCE7] border-2 border-[#4ADE80] rounded-3xl p-5 sm:p-6 flex flex-col gap-4">
                       <div className="flex items-center justify-between border-b-2 border-[#86EFAC] pb-3">
@@ -2047,7 +2175,7 @@ ${normalized.adviceB ? `**نقطة القوة:** ${normalized.adviceB.strength}\
                           الفريق الأول (أخضر)
                         </h3>
                         <span className="text-xs font-black text-[#14532D] font-mono tabular-nums">
-                          {playersA.length} لاعب
+                          {playersA.length} / {teamSize} لاعب
                         </span>
                       </div>
 
@@ -2123,13 +2251,16 @@ ${normalized.adviceB ? `**نقطة القوة:** ${normalized.adviceB.strength}\
                     </div>
 
                     {/* Team B Saturated Cobalt Bento Card */}
-                    <div className="bg-[#DBEAFE] border-2 border-[#60A5FA] rounded-3xl p-5 sm:p-6 flex flex-col gap-4">
+                    <div
+                      className="bg-[#DBEAFE] border-2 border-[#60A5FA] rounded-3xl p-5 sm:p-6 flex flex-col gap-4"
+                      style={{ display: matchMode === "single" ? "none" : undefined }}
+                    >
                       <div className="flex items-center justify-between border-b-2 border-[#93C5FD] pb-3">
                         <h3 className="font-black text-[#0F172A] text-base sm:text-lg">
                           الفريق الثاني (أزرق)
                         </h3>
                         <span className="text-xs font-black text-[#1E40AF] font-mono tabular-nums">
-                          {playersB.length} لاعب
+                          {playersB.length} / {teamSize} لاعب
                         </span>
                       </div>
 
@@ -2288,7 +2419,10 @@ ${normalized.adviceB ? `**نقطة القوة:** ${normalized.adviceB.strength}\
                       </div>
 
                       {/* Team B */}
-                      <div className="flex items-center justify-between md:justify-end gap-4 bg-black/20 md:bg-transparent px-4 py-2.5 md:p-0 rounded-xl">
+                      <div
+                        className="flex items-center justify-between md:justify-end gap-4 bg-black/20 md:bg-transparent px-4 py-2.5 md:p-0 rounded-xl"
+                        style={{ display: matchMode === "single" ? "none" : undefined }}
+                      >
                         <span className="text-4xl sm:text-5xl font-black font-mono tabular-nums text-white md:order-1">
                           {liveScoreB}
                         </span>
@@ -2328,14 +2462,16 @@ ${normalized.adviceB ? `**نقطة القوة:** ${normalized.adviceB.strength}\
                         collapseSignal={statsCollapseSignal}
                       />
 
-                      <StatsTable
-                        players={playersB}
-                        onUpdateStat={handleUpdateStat}
-                        teamName={teamNameB}
-                        teamSide="B"
-                        startIndex={8}
-                        collapseSignal={statsCollapseSignal}
-                      />
+                      {matchMode === "dual" && (
+                        <StatsTable
+                          players={playersB}
+                          onUpdateStat={handleUpdateStat}
+                          teamName={teamNameB}
+                          teamSide="B"
+                          startIndex={8}
+                          collapseSignal={statsCollapseSignal}
+                        />
+                      )}
                     </div>
 
                     {/* Right/Side Column: Offline Queue + Live Timeline */}
@@ -3137,18 +3273,20 @@ ${normalized.adviceB ? `**نقطة القوة:** ${normalized.adviceB.strength}\
                                 <span>روشتة {teamNameA}</span>
                               </button>
 
-                              <button
-                                type="button"
-                                onClick={() => setActiveInsightTab("coachB")}
-                                className={`min-h-[40px] px-3.5 py-2 rounded-xl text-xs font-black cursor-pointer transition-colors flex items-center gap-1.5 ${
-                                  activeInsightTab === "coachB"
-                                    ? "bg-[#2563EB] text-white"
-                                    : "bg-[#DBEAFE] text-[#0F172A] hover:bg-[#BFDBFE]"
-                                }`}
-                              >
-                                <Zap className="w-3.5 h-3.5" />
-                                <span>روشتة {teamNameB}</span>
-                              </button>
+                              {matchMode === "dual" && (
+                                <button
+                                  type="button"
+                                  onClick={() => setActiveInsightTab("coachB")}
+                                  className={`min-h-[40px] px-3.5 py-2 rounded-xl text-xs font-black cursor-pointer transition-colors flex items-center gap-1.5 ${
+                                    activeInsightTab === "coachB"
+                                      ? "bg-[#2563EB] text-white"
+                                      : "bg-[#DBEAFE] text-[#0F172A] hover:bg-[#BFDBFE]"
+                                  }`}
+                                >
+                                  <Zap className="w-3.5 h-3.5" />
+                                  <span>روشتة {teamNameB}</span>
+                                </button>
+                              )}
 
                               <button
                                 type="button"
@@ -3336,13 +3474,15 @@ ${normalized.adviceB ? `**نقطة القوة:** ${normalized.adviceB.strength}\
                       teamSide="A"
                       startIndex={1}
                     />
-                    <StatsTable
-                      players={playersB}
-                      onUpdateStat={handleUpdateStat}
-                      teamName={teamNameB}
-                      teamSide="B"
-                      startIndex={8}
-                    />
+                    {matchMode === "dual" && (
+                      <StatsTable
+                        players={playersB}
+                        onUpdateStat={handleUpdateStat}
+                        teamName={teamNameB}
+                        teamSide="B"
+                        startIndex={8}
+                      />
+                    )}
                   </div>
                 </motion.div>
               )}
