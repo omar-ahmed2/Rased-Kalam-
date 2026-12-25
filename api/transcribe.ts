@@ -62,11 +62,7 @@ export default async function handler(req: any, res: any) {
     const text = Array.isArray(parts)
       ? parts.map((p: any) => (typeof p?.text === "string" ? p.text : "")).join("").trim()
       : "";
-    return res.status(200).json({
-      text,
-      model,
-      ...(text ? {} : { finishReason: data?.candidates?.[0]?.finishReason, raw: JSON.stringify(data).slice(0, 400) }),
-    });
+    return res.status(200).json({ text, model });
   } catch (err: any) {
     const aborted = err?.name === "AbortError";
     return res.status(aborted ? 504 : 502).json({

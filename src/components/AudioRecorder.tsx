@@ -182,6 +182,57 @@ export default function AudioRecorder({
     mediaRecorderRef.current = null;
   };
 
+  // Phones record webm/opus, which the transcription model cannot decode, so the
+  // clip is decoded here and re-encoded as 16k mono WAV before it is uploaded.
+  const toWavBlob = async (blob: Blob): Promise<{ blob: Blob; mimeType: string }> => {
+    try {
+      const Ctx = (window as any).AudioContext || (window as any).webkitAudioContext;
+      const Offline = (window as any).OfflineAudioContext || (window as any).webkitOfflineAudioContext;
+      if (!Ctx || !Offline) return { blob, mimeType: blob.type || "audio/webm" };
+      const arr = await blob.arrayBuffer();
+      const ctx = new Ctx();
+      const decoded = await ctx.decodeAudioData(arr.slice(0));
+      try {
+        await ctx.close();
+      } catch {}
+      const rate = 16000;
+      const frames = Math.max(1, Math.ceil(decoded.duration * rate));
+      const offline = new Offline(1, frames, rate);
+      const src = offline.createBufferSource();
+      src.buffer = decoded;
+      src.connect(offline.destination);
+      src.start();
+      const rendered = await offline.startRendering();
+      const samples = rendered.getChannelData(0);
+      const buffer = new ArrayBuffer(44 + samples.length * 2);
+      const view = new DataView(buffer);
+      const writeStr = (offset: number, text: string) => {
+        for (let i = 0; i < text.length; i++) view.setUint8(offset + i, text.charCodeAt(i));
+      };
+      writeStr(0, "RIFF");
+      view.setUint32(4, 36 + samples.length * 2, true);
+      writeStr(8, "WAVE");
+      writeStr(12, "fmt ");
+      view.setUint32(16, 16, true);
+      view.setUint16(20, 1, true);
+      view.setUint16(22, 1, true);
+      view.setUint32(24, rate, true);
+      view.setUint32(28, rate * 2, true);
+      view.setUint16(32, 2, true);
+      view.setUint16(34, 16, true);
+      writeStr(36, "data");
+      view.setUint32(40, samples.length * 2, true);
+      let offset = 44;
+      for (let i = 0; i < samples.length; i++, offset += 2) {
+        const sample = Math.max(-1, Math.min(1, samples[i]));
+        view.setInt16(offset, sample < 0 ? sample * 0x8000 : sample * 0x7fff, true);
+      }
+      return { blob: new Blob([buffer], { type: "audio/wav" }), mimeType: "audio/wav" };
+    } catch {
+      return { blob, mimeType: blob.type || "audio/webm" };
+    }
+  };
+
   const transcribeClip = async (blob: Blob) => {
     if (!blob || blob.size < 600) {
       setError("مسمعتش كلام واضح — قرّب من المايك أو اكتب الحدث بالأسفل.");
@@ -189,7 +240,8 @@ export default function AudioRecorder({
     }
     setTranscribing(true);
     try {
-      const buf = await blob.arrayBuffer();
+      const converted = await toWavBlob(blob);
+      const buf = await converted.blob.arrayBuffer();
       const bytes = new Uint8Array(buf);
       let binary = "";
       const step = 0x8000;
@@ -200,7 +252,7 @@ export default function AudioRecorder({
       const res = await fetch("/api/transcribe", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ audioBase64, mimeType: blob.type || "audio/webm" }),
+        body: JSON.stringify({ audioBase64, mimeType: converted.mimeType }),
       });
       const data = await res.json().catch(() => ({} as any));
       const text = String(data?.text || "").trim();
