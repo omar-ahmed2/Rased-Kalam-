@@ -495,7 +495,11 @@ export default function App() {
             console.warn("Synced text backend fallback:", e);
           }
           if (!backendSuccess) {
-            result = localTextParser(item.textData, currentPlayers.map((p) => p.name));
+            result = localTextParser(
+              item.textData,
+              currentPlayers.map((p) => p.name),
+              [...playersA.map((_, i) => i + 1), ...playersB.map((_, i) => 8 + i)]
+            );
           }
         } else if (item.type === "audio" && item.audioBase64) {
           // Voice is transcribed on the device now (Web Speech API), so queued

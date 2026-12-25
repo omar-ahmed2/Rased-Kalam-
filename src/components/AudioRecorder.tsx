@@ -291,8 +291,12 @@ export default function AudioRecorder({
     const cleaned = textVal.trim();
     if (!cleaned) return null;
 
+    let backendFailed = false;
     if (isOnline) {
       try {
+        // The AI can take 20s+ on a slow turn, and the queue runs one sentence at a
+        // time: cutting the request at 20s made healthy sentences fall through to the
+        // local parser and show up as "مش مفهوم" even though the player existed.
         const response = await fetchWithTimeout(
           "/api/process-text",
           {
@@ -300,20 +304,24 @@ export default function AudioRecorder({
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ text: cleaned, players, numbers }),
           },
-          20000
+          60000
         );
         if (response.ok) {
           const result = await response.json();
           return { ...result, transcription: result.transcription || cleaned };
         }
+        backendFailed = true;
       } catch {
-        // fall through to the local parser
+        backendFailed = true;
       }
     } else {
       onQueueOfflineEvent("text", { text: cleaned });
+      return localTextParser(cleaned, players, numbers);
     }
 
-    return localTextParser(cleaned, players);
+    // The server could not answer: never guess a stat locally while online, or a
+    // wrong event lands in the table. Report it so the user can retry the sentence.
+    return { success: false, events: [], transcription: cleaned, backendFailed };
   };
 
   // Every spoken or typed sentence goes into the queue and is analysed one by one.
@@ -374,7 +382,14 @@ export default function AudioRecorder({
         setCaptureLog((prev) =>
           prev.map((i) =>
             i.id === next.id
-              ? { ...i, status: "unknown", note: result.unmatchedName || "مش مفهوم" }
+              ? {
+                  ...i,
+                  status: result.backendFailed || result.source === "local" ? "error" : "unknown",
+                  note:
+                    result.backendFailed || result.source === "local"
+                      ? "الـAI مش متاح أو اتأخر — اضغط إعادة"
+                      : result.unmatchedName || "مش مفهوم",
+                }
               : i
           )
         );
