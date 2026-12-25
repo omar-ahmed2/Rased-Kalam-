@@ -38,6 +38,7 @@ interface AudioRecorderProps {
   inputFocus?: string;
   buttonShadow?: string;
   onRecordingStart?: () => void;
+  onUndoEvents?: (events: Array<{ player: string; stat: string; change: number }>) => void;
 }
 
 const WAVE_BAR_DELAYS = [
@@ -59,6 +60,7 @@ export default function AudioRecorder({
   isOnline,
   onQueueOfflineEvent,
   onRecordingStart,
+  onUndoEvents,
 }: AudioRecorderProps) {
   const hasSpeechSupport =
     typeof window !== "undefined" &&
@@ -68,6 +70,34 @@ export default function AudioRecorder({
   const [activeOperations, setActiveOperations] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [manualText, setManualText] = useState("");
+  type CaptureStatus = "pending" | "processing" | "done" | "unknown" | "error" | "undone";
+  interface CaptureItem {
+    id: string;
+    text: string;
+    clock: string;
+    status: CaptureStatus;
+    events?: Array<{ player: string; stat: string; change: number }>;
+    note?: string;
+    source?: string;
+  }
+  const [captureLog, setCaptureLog] = useState<CaptureItem[]>(() => {
+    try {
+      const raw = typeof window !== "undefined" ? window.localStorage.getItem("kawera_capture_log") : null;
+      const parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed) ? (parsed as CaptureItem[]) : [];
+    } catch {
+      return [];
+    }
+  });
+  const queueBusyRef = useRef(false);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem("kawera_capture_log", JSON.stringify(captureLog));
+    } catch {
+      // storage full or blocked: the log still works in memory
+    }
+  }, [captureLog]);
   const [liveTranscript, setLiveTranscript] = useState("");
   const [lastTranscript, setLastTranscript] = useState<string | null>(null);
   const [lastEvents, setLastEvents] = useState<Array<{ player: string; explanation: string }>>([]);
@@ -256,15 +286,13 @@ export default function AudioRecorder({
     }
   };
 
-  const submitTextToAi = async (textVal: string) => {
+  // Ask the AI (or the local parser when offline / on failure) for one sentence.
+  const requestAi = async (textVal: string): Promise<any | null> => {
     const cleaned = textVal.trim();
-    if (!cleaned) return;
+    if (!cleaned) return null;
 
-    setActiveOperations((prev) => prev + 1);
-    setError(null);
-
-    try {
-      if (isOnline) {
+    if (isOnline) {
+      try {
         const response = await fetchWithTimeout(
           "/api/process-text",
           {
@@ -274,28 +302,93 @@ export default function AudioRecorder({
           },
           20000
         );
-
         if (response.ok) {
           const result = await response.json();
-          processAiResult({
-            ...result,
-            transcription: result.transcription || cleaned,
-          });
-          return;
+          return { ...result, transcription: result.transcription || cleaned };
         }
-      } else {
-        onQueueOfflineEvent("text", { text: cleaned });
+      } catch {
+        // fall through to the local parser
+      }
+    } else {
+      onQueueOfflineEvent("text", { text: cleaned });
+    }
+
+    return localTextParser(cleaned, players);
+  };
+
+  // Every spoken or typed sentence goes into the queue and is analysed one by one.
+  const submitTextToAi = async (textVal: string) => {
+    const cleaned = textVal.trim();
+    if (!cleaned) return;
+    const clock = new Date().toLocaleTimeString("ar-EG", { hour: "2-digit", minute: "2-digit" });
+    setCaptureLog((prev) => [
+      ...prev,
+      {
+        id: `cap-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        text: cleaned,
+        clock,
+        status: "pending",
+      },
+    ]);
+  };
+
+  // Sequential worker: one sentence at a time, in order, failures never block the queue.
+  useEffect(() => {
+    if (queueBusyRef.current) return;
+    const next = captureLog.find((item) => item.status === "pending");
+    if (!next) return;
+    queueBusyRef.current = true;
+    setActiveOperations((n) => n + 1);
+    setError(null);
+    setCaptureLog((prev) => prev.map((i) => (i.id === next.id ? { ...i, status: "processing" } : i)));
+
+    (async () => {
+      let result: any = null;
+      try {
+        result = await requestAi(next.text);
+      } catch {
+        result = null;
       }
 
-      const localRes = localTextParser(cleaned, players);
-      processAiResult(localRes);
-    } catch {
-      const localRes = localTextParser(cleaned, players);
-      processAiResult(localRes);
-    } finally {
-      setActiveOperations((prev) => Math.max(0, prev - 1));
-    }
-  };
+      const events = Array.isArray(result?.events) ? result.events : [];
+      if (result && result.success && events.length > 0) {
+        processAiResult(result);
+        setCaptureLog((prev) =>
+          prev.map((i) =>
+            i.id === next.id
+              ? {
+                  ...i,
+                  status: "done",
+                  source: result.source,
+                  events: events.map((ev: any) => ({
+                    player: ev.player,
+                    stat: ev.stat,
+                    change: ev.change ?? 1,
+                  })),
+                }
+              : i
+          )
+        );
+      } else if (result) {
+        processAiResult(result);
+        setCaptureLog((prev) =>
+          prev.map((i) =>
+            i.id === next.id
+              ? { ...i, status: "unknown", note: result.unmatchedName || "مش مفهوم" }
+              : i
+          )
+        );
+      } else {
+        setCaptureLog((prev) =>
+          prev.map((i) => (i.id === next.id ? { ...i, status: "error", note: "فشل التحليل" } : i))
+        );
+      }
+
+      setActiveOperations((n) => Math.max(0, n - 1));
+      queueBusyRef.current = false;
+      setCaptureLog((prev) => [...prev]); // wake the worker for the next sentence
+    })();
+  }, [captureLog]);
 
   const handleSendText = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -463,7 +556,7 @@ export default function AudioRecorder({
         <button
           type="submit"
           id="manual-submit-button"
-          disabled={!manualText.trim() || activeOperations > 0}
+          disabled={!manualText.trim()}
           className="min-h-[46px] bg-[#0F172A] hover:bg-slate-800 disabled:bg-slate-200 disabled:text-slate-400 text-white font-black text-xs sm:text-sm px-4 py-2.5 rounded-2xl flex items-center gap-1.5 transition-colors cursor-pointer shrink-0 whitespace-nowrap"
         >
           {activeOperations > 0 ? (
@@ -489,6 +582,97 @@ export default function AudioRecorder({
           </button>
         ))}
       </div>
+
+      {/* Capture log: every sentence stays visible, analysed one by one */}
+      {captureLog.length > 0 && (
+        <div className="mt-4 rounded-2xl border-2 border-slate-200 bg-white p-3" id="capture-log">
+          <div className="flex items-center justify-between mb-2">
+            <span className="text-xs font-black text-slate-900">سجل الرصد ({captureLog.length})</span>
+            <span className="text-[10px] font-black text-slate-500">
+              {captureLog.filter((i) => i.status === "pending" || i.status === "processing").length} في الطابور
+            </span>
+          </div>
+
+          <div className="space-y-2 max-h-[340px] overflow-y-auto">
+            {captureLog.map((item) => {
+              const statusMeta: Record<string, { label: string; cls: string }> = {
+                pending: { label: "في الانتظار", cls: "bg-slate-100 text-slate-600 border-slate-200" },
+                processing: { label: "بيتحلل", cls: "bg-amber-50 text-amber-700 border-amber-200" },
+                done: { label: "اتسجل", cls: "bg-[#DCFCE7] text-[#166534] border-[#4ADE80]" },
+                unknown: { label: "مش مفهوم", cls: "bg-rose-50 text-rose-700 border-rose-200" },
+                error: { label: "فشل", cls: "bg-rose-50 text-rose-700 border-rose-200" },
+                undone: { label: "اتلغى", cls: "bg-slate-100 text-slate-500 border-slate-200" },
+              };
+              const meta = statusMeta[item.status] || statusMeta.pending;
+              const statLabels: Record<string, string> = {
+                goals: "هدف",
+                assists: "أسيست",
+                def_con: "دفاع",
+                normal_saves: "تصدي",
+                penalty_saves: "صد جزاء",
+                penalty_miss: "جزاء ضائع",
+                own_goal: "هدف عكسي",
+                goal_cons: "استقبل",
+              };
+              return (
+                <div key={item.id} className="rounded-xl border border-slate-200 bg-[#F8FAFC] p-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[10px] font-mono font-black text-slate-400 shrink-0">{item.clock}</span>
+                    <span className={`text-[10px] font-black px-2 py-0.5 rounded-lg border shrink-0 ${meta.cls}`}>
+                      {item.status === "processing" ? "بيتحلل…" : meta.label}
+                    </span>
+                  </div>
+                  <p className="mt-1 text-[12px] font-black text-slate-900 leading-snug break-words">{item.text}</p>
+
+                  {item.status === "done" && item.events && (
+                    <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                      {item.events.map((ev, idx) => (
+                        <span
+                          key={idx}
+                          className="text-[10px] font-black px-2 py-0.5 rounded-lg bg-[#DCFCE7] text-[#166534] border border-[#4ADE80]"
+                        >
+                          {ev.player} · {statLabels[ev.stat] || ev.stat} +{ev.change}
+                        </span>
+                      ))}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onUndoEvents?.(item.events || []);
+                          setCaptureLog((prev) =>
+                            prev.map((i) => (i.id === item.id ? { ...i, status: "undone", events: [] } : i))
+                          );
+                        }}
+                        className="text-[10px] font-black px-2 py-0.5 rounded-lg bg-white text-rose-600 border border-rose-200"
+                      >
+                        تراجع
+                      </button>
+                    </div>
+                  )}
+
+                  {(item.status === "unknown" || item.status === "error") && (
+                    <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                      <span className="text-[10px] font-black text-rose-600">{item.note}</span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setCaptureLog((prev) =>
+                            prev.map((i) =>
+                              i.id === item.id ? { ...i, status: "pending", note: undefined, events: undefined } : i
+                            )
+                          )
+                        }
+                        className="text-[10px] font-black px-2 py-0.5 rounded-lg bg-white text-slate-700 border border-slate-300"
+                      >
+                        إعادة تحليل
+                      </button>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
 
       {/* Recognized Speech & Registered Event Result Panel */}
       {(lastTranscript || error) && (
