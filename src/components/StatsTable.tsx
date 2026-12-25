@@ -1,5 +1,5 @@
 import { Player, PlayerStats } from "../types";
-import { Plus, Minus, User, Shield, Download, Image as ImageIcon, ChevronLeft, X } from "lucide-react";
+import { Plus, Minus, User, Shield, Download, Image as ImageIcon, ChevronLeft, X, Send } from "lucide-react";
 import { useState, useRef, useEffect } from "react";
 import { toPng } from "html-to-image";
 import { calculatePlayerLiveRating, getRatingColorClass } from "../utils/playerRatings";
@@ -31,6 +31,8 @@ export default function StatsTable({
 }: StatsTableProps) {
   const cardRef = useRef<HTMLDivElement>(null);
   const [isImageExporting, setIsImageExporting] = useState(false);
+  const [isSharing, setIsSharing] = useState(false);
+  const [shareNote, setShareNote] = useState("");
   const [openPlayerId, setOpenPlayerId] = useState<string | null>(null);
   const prevStatsRef = useRef<Record<string, number> | null>(null);
 
@@ -118,9 +120,10 @@ export default function StatsTable({
     onUpdateStat(playerId, stat, change);
   };
 
-  const handleDownloadImage = async () => {
-    if (players.length === 0) return;
-    setIsImageExporting(true);
+  // Builds the same scorecard PNG that "حفظ كصورة" downloads, as a File so it can
+  // also be handed to the phone's share sheet (WhatsApp).
+  const buildScorecard = async (): Promise<{ dataUrl: string; fileName: string } | null> => {
+    if (players.length === 0) return null;
 
     try {
       const tempContainer = document.createElement("div");
@@ -263,18 +266,69 @@ export default function StatsTable({
 
       document.body.removeChild(tempContainer);
 
-      const link = document.createElement("a");
       const normalizedTeam = tName.replace(/[\/\\?%*:|"<>\s]/g, "_");
       const todayNumString = new Date().toLocaleDateString("en-US").replace(/\//g, "-");
-      link.download = `Scorecard_${normalizedTeam}_${todayNumString}.png`;
-      link.href = imgData;
-      document.body.appendChild(link);
-      link.click();
-      document.body.removeChild(link);
+      return { dataUrl: imgData, fileName: `Scorecard_${normalizedTeam}_${todayNumString}.png` };
     } catch (err) {
       console.error("Failed to generate scorecard image:", err);
+      return null;
+    }
+  };
+
+  const saveScorecardFile = (dataUrl: string, fileName: string) => {
+    const link = document.createElement("a");
+    link.download = fileName;
+    link.href = dataUrl;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+  };
+
+  const handleDownloadImage = async () => {
+    setIsImageExporting(true);
+    try {
+      const out = await buildScorecard();
+      if (out) saveScorecardFile(out.dataUrl, out.fileName);
     } finally {
       setIsImageExporting(false);
+    }
+  };
+
+  const WHATSAPP_NUMBER = "201111780618";
+
+  const handleShareWhatsApp = async () => {
+    if (players.length === 0 || isSharing) return;
+    setIsSharing(true);
+    setShareNote("");
+    const message = `${(teamName || "الفريق").trim()} — إحصائيات الماتش من راصد`;
+    try {
+      const out = await buildScorecard();
+      if (!out) return;
+      const blob = await (await fetch(out.dataUrl)).blob();
+      const file = new File([blob], out.fileName, { type: "image/png" });
+      const nav: any = typeof navigator !== "undefined" ? navigator : null;
+
+      if (nav?.canShare && nav?.share && nav.canShare({ files: [file] })) {
+        try {
+          await nav.share({ files: [file], text: message, title: message });
+          setShareNote("تم فتح المشاركة");
+          return;
+        } catch (err: any) {
+          // The user closed the share sheet: nothing else to do.
+          if (err && err.name === "AbortError") return;
+        }
+      }
+
+      // Fallback: download the image and open the WhatsApp chat with a ready message.
+      saveScorecardFile(out.dataUrl, out.fileName);
+      window.open(`https://wa.me/${WHATSAPP_NUMBER}?text=${encodeURIComponent(message)}`, "_blank", "noopener");
+      setShareNote("الصورة اتحفظت — ابعتها في واتس");
+    } catch (err) {
+      console.error("Failed to share scorecard:", err);
+      setShareNote("تعذر الإرسال — جرّب حفظ الصورة");
+    } finally {
+      setIsSharing(false);
+      setTimeout(() => setShareNote(""), 4000);
     }
   };
 
@@ -391,7 +445,22 @@ export default function StatsTable({
               <ImageIcon className="w-3.5 h-3.5 shrink-0" />
               <span>{isImageExporting ? "جاري التصدير..." : "حفظ كصورة"}</span>
             </button>
+
+            <button
+              type="button"
+              onClick={handleShareWhatsApp}
+              disabled={isSharing}
+              className="min-h-[38px] flex items-center gap-1.5 bg-[#25D366] hover:bg-[#1EBE5A] disabled:bg-slate-300 text-white font-black text-xs px-3.5 py-1.5 rounded-xl transition-colors cursor-pointer"
+              id="share-whatsapp-btn"
+            >
+              <Send className="w-3.5 h-3.5 shrink-0" />
+              <span>{isSharing ? "جاري التجهيز..." : "ابعته على الواتس"}</span>
+            </button>
           </div>
+        )}
+
+        {shareNote && (
+          <p className="w-full text-[11px] font-bold text-slate-500 mt-1">{shareNote}</p>
         )}
       </div>
 
