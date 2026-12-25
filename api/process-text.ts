@@ -88,6 +88,16 @@ function toAsciiDigits(str: string): string {
     .replace(/[۰-۹]/g, (d) => String("۰۱۲۳۴۵۶۷۸۹".indexOf(d)));
 }
 
+/** Fixes the words speech recognition gets wrong before any analysis. */
+export function normalizeSpokenText(text: string): string {
+  return (text || "")
+    .replace(/(^|\s)سد(?=\s|$)/g, "$1صد")
+    .replace(/(^|\s)السد(?=\s|$)/g, "$1الصد")
+    .replace(/(^|\s)بنلتي(?=\s|$)/g, "$1بلنتي")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
 export function localTextBackupParser(text: string, players: string[], numbers?: number[]) {
   const textClean = (text || "").trim();
   if (!textClean || players.length === 0) {
@@ -201,7 +211,7 @@ export function localTextBackupParser(text: string, players: string[], numbers?:
 
   const detectStat = (normClause: string) => {
     const has = (ks: string[]) => ks.some((k) => normClause.includes(normalizeArabic(k)));
-    if (has(["صد ضربه جزاء", "صد بلنتي", "شال بلنتي", "شال ضربه جزاء", "مسك بلنتي", "تصدى لبلنتي"])) {
+    if (has(["صد ضربه جزاء", "صد بلنتي", "شال بلنتي", "شال ضربه جزاء", "مسك بلنتي", "تصدى لبلنتي", "تصدي لضربه جزاء", "عمل تصدي لضربه جزاء"])) {
       return { stat: "penalty_saves", label: "تصدى لضربة جزاء" };
     }
     if (has(["ضيع ضربه جزاء", "ضيع بلنتي", "اضاع ضربه جزاء", "اهدر ضربه جزاء", "ضيع جزاء", "البلنتي ضاع"])) {
@@ -216,7 +226,7 @@ export function localTextBackupParser(text: string, players: string[], numbers?:
     if (has(["اسيست", "أسيست", "صنع", "صناعه", "باصا", "باسا", "باصي", "مرر", "بمساعده", "مساعده", "صلحها"])) {
       return { stat: "assists", label: "صنع هدفاً (أسيست)" };
     }
-    if (has(["قطع", "افتكاك", "تشتيت", "شتت", "تاكلينج", "دفاع", "عرقله", "ضغط", "بلوك", "خلص", "خطف"])) {
+    if (has(["قطع", "افتكاك", "تشتيت", "شتت", "تاكلينج", "دفاع", "عرقله", "ضغط", "بلوك", "خلص", "خطف", "عمل دفاع", "اتنين دفاع"])) {
       return { stat: "def_con", label: "قام بتدخل دفاعي" };
     }
     if (has(["تصدي", "تصدى", "صد", "انقاذ", "انقذ", "شال", "مسك الكوره", "حاشها"])) {
@@ -575,15 +585,21 @@ export async function geminiChatCompletion({
 const STAT_KEYS =
   "goals, assists, def_con, normal_saves, penalty_saves, penalty_miss, own_goal, goal_cons";
 
-const DIALECT_GUIDE = `دليل اللهجة المصرية الكروية للمفاتيح الإحصائية:
-1. "goals" (تسجيل هدف): جاب جون، سجل جول، حط جون، هز الشباك، ركنها، جول، جون، هدف، فنش، جاب اتنين/جونين (change: 2)، هاتريك (change: 3).
-2. "assists" (صناعة هدف / أسيست): عمل اسيست، باصا، صنع، مرر، اداله الكورة، وزع، لعبها لـ، بمساعدة.
-3. "def_con" (تدخل دفاعي): قطع الكورة، افتكاك، تاكلينج، شتت، تشتيت، بلوك، دخل فيه، دافع، خطف الكورة.
-4. "normal_saves" (تصدي حارس مرمى): صد الكورة، شالها، طلعها من المقص، أنقذ، تصدي، مسك الكورة، طار عليها.
-5. "penalty_saves" (تصدي لضربة جزاء): صد بلنتي، صد ضربة جزاء، شال البلنتي، تصدى لركلة جزاء.
-6. "penalty_miss" (إضاعة ضربة جزاء): ضيع بلنتي، ضيع ضربة جزاء، شاطها برا، أهدر، البلنتي ضاع.
+const DIALECT_GUIDE = `دليل اللهجة المصرية الكروية للمفاتيح الإحصائية (كل الصيغ دي لازم تتحول لنفس المفتاح):
+1. "goals" (هدف): جاب جون، سجل هدف، حط جون، هز الشباك، جول، جون، هدف، فنش، ركنها.
+2. "assists" (أسيست): عمل أسيست، صنع الهدف، باصا، مرر، اداله الكورة، وزع، بمساعدة.
+3. "def_con" (دفاع): عمل دفاع، مساهمة دفاعية، ديفينس، قطع كورة، شال كورة، تدخل دفاعي، افتكاك، تاكلينج، شتت، بلوك، خطف.
+4. "normal_saves" (تصدي حارس): عمل تصدي، صد كورة، سد كورة، أنقذ، شالها، طلعها من المقص.
+5. "penalty_saves" (تصدي لضربة جزاء): عمل تصدي لضربة جزاء، عمل تصدي لضربات الجزاء، صد ضربة جزاء، صد بلنتي، شال البلنتي.
+6. "penalty_miss" (ضيع ضربة جزاء): ضيع ضربة جزاء، ضيع بلنتي، أهدر ضربة جزاء، شاطها برا.
 7. "own_goal" (هدف عكسي): جاب جون في نفسه، هدف عكسي، هدف ذاتي، دخلها في مرماه بالغلط.
-8. "goal_cons" (استقبال هدف في الحارس): دخل فيه جون، استقبل هدف، لبس جول، شباكه اتهزت.`;
+8. "goal_cons" (استقبل هدف في الحارس): دخل فيه جون، دخل فيه جون من ضربة جزاء، استقبل هدف، لبس جول، شباكه اتهزت.
+
+قواعد إضافية:
+- "سد كورة" و"صد كورة" و"السد" كلها = "normal_saves"، لأن التعرف على الكلام بيكتب صد على إنها سد.
+- "ضربة جزاء" و"بلنتي" و"بنلتي" نفس المعنى، اقبلهم كلهم.
+- جون من ضربة جزاء = "goals" عادي (مش مفتاح منفصل)، ولو الحارس مذكور في نفس الجملة يتسجل له "goal_cons".
+- العدد: "عمل اتنين دفاع" = change 2، "عمل تلاتة تصدي" = change 3، "جاب جونين" = change 2، "هاتريك" = change 3. أي عدد قبل الإحصائية بيتحول لـ"change" للحدث ده.`;
 
 const EVENTS_SYSTEM_PROMPT = `أنت خبير تحليل أحداث مباريات كرة القدم باللهجة المصرية العامية لمشروع "راصد".
 مهمتك: تحويل الكلام المنطوق (المفرَّغ إلى نص) إلى إحصائيات للاعبين المسجلين فقط.
@@ -598,6 +614,11 @@ ${DIALECT_GUIDE}
 - "player" لازم تكون نسخة حرفية من قائمة اللاعبين المسجلة.
 - جملة فيها أكتر من لقطة = أكثر من عنصر في "events".
 - "فلان جاب جون من أسيست علان" = عنصر goals لفلان + عنصر assists لعلان.
+- العدد اللي في الجملة بيتحول لـ"change": "عمل اتنين دفاع" = def_con change 2، "عمل تلاتة تصدي" = normal_saves change 3، "جاب جونين" = goals change 2.
+- ضربة الجزاء بتتسجل من الناحيتين لو الاتنين مذكورين:
+  * "رقم ٥ جاب جون ضربة جزاء" والحارس مذكور معاه = عنصر goals لصاحب الرقم ٥ + عنصر goal_cons للحارس (استقبل).
+  * "رقم ٦ ضيع ضربة جزاء" والحارس مذكور = عنصر penalty_miss لصاحب الرقم ٦ + عنصر penalty_saves للحارس.
+  * لو الحارس مش مذكور في الجملة، سجل الحدث الأساسي بس ومتخترعش حارس.
 - لو مفيش أي لاعب من القائمة اتذكر: "success": false و"events": [] والاسم المسمع في "unmatchedName".
 - المعلق بيقول أرقام اللاعبين كتير بدل أسمائهم: "رقم ٥ جاب جون"، "أسيست رقم اتنين"، "رقم ٣ ورقم ٤ بينهم تمريرة".
   * كل لاعب في القائمة له رقم مكتوب جانب اسمه. أي إشارة لرقم لازم تتحول للاعب صاحب الرقم ده من القائمة، وتكتب في "player" اسمه النهائي مش الرقم.
@@ -685,10 +706,11 @@ export async function handleProcessText(body: any): Promise<HandlerResult> {
   }
 
   const cleanText = text.trim();
+  const analysisText = normalizeSpokenText(cleanText);
 
   const prompt = {
     system: EVENTS_SYSTEM_PROMPT,
-    user: buildEventsUserPrompt(cleanText, players, numbers),
+    user: buildEventsUserPrompt(analysisText, players, numbers),
     temperature: 0.1,
     maxTokens: 700,
   };
@@ -705,7 +727,7 @@ export async function handleProcessText(body: any): Promise<HandlerResult> {
       provider = "gemini";
     } catch (err2: any) {
       console.warn("[/api/process-text] Gemini unavailable too, using local parser:", err2?.message);
-      const localResult = localTextBackupParser(cleanText, players, numbers);
+      const localResult = localTextBackupParser(analysisText, players, numbers);
       return { status: 200, json: { ...localResult, source: "local" } };
     }
   }
@@ -740,7 +762,7 @@ export async function handleProcessText(body: any): Promise<HandlerResult> {
       // fall through to the local parser
     }
 
-    const localCheck = localTextBackupParser(finalTranscript, players, numbers);
+    const localCheck = localTextBackupParser(normalizeSpokenText(finalTranscript), players, numbers);
     if (localCheck.success && localCheck.events.length > 0) {
       return { status: 200, json: { ...localCheck, transcription: finalTranscript, source: "ai+local" } };
     }
