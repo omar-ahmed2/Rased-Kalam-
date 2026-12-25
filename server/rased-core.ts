@@ -11,65 +11,81 @@ import {
 const STAT_KEYS =
   "goals, assists, def_con, normal_saves, penalty_saves, penalty_miss, own_goal, goal_cons";
 
-const DIALECT_GUIDE = `دليل اللهجة المصرية الكروية للمفاتيح الإحصائية (كل الصيغ دي لازم تتحول لنفس المفتاح):
-1. "goals" (هدف): جاب جون، سجل هدف، حط جون، هز الشباك، جول، جون، هدف، فنش، ركنها.
-2. "assists" (أسيست): عمل أسيست، صنع الهدف، باصا، مرر، اداله الكورة، وزع، بمساعدة.
-3. "def_con" (دفاع): عمل دفاع، مساهمة دفاعية، ديفينس، قطع كورة، شال كورة، تدخل دفاعي، افتكاك، تاكلينج، شتت، بلوك، خطف.
-4. "normal_saves" (تصدي حارس): عمل تصدي، صد كورة، سد كورة، أنقذ، شالها، طلعها من المقص.
-5. "penalty_saves" (تصدي لضربة جزاء): عمل تصدي لضربة جزاء، عمل تصدي لضربات الجزاء، صد ضربة جزاء، صد بلنتي، شال البلنتي.
-6. "penalty_miss" (ضيع ضربة جزاء): ضيع ضربة جزاء، ضيع بلنتي، أهدر ضربة جزاء، شاطها برا.
-7. "own_goal" (هدف عكسي): جاب جون في نفسه، هدف عكسي، هدف ذاتي، دخلها في مرماه بالغلط.
-8. "goal_cons" (استقبل هدف في الحارس): دخل فيه جون، دخل فيه جون من ضربة جزاء، استقبل هدف، لبس جول، شباكه اتهزت.
+const EVENTS_SYSTEM_PROMPT = `أنت محلل أحداث مباريات كرة بالعامية المصرية لمشروع "راصد". حوّل الكلام المنطوق لإحصائيات للاعبين المسجلين فقط.
 
-قواعد إضافية:
-- "سد كورة" و"صد كورة" و"السد" كلها = "normal_saves"، لأن التعرف على الكلام بيكتب صد على إنها سد.
-- "ضربة جزاء" و"بلنتي" و"بنلتي" نفس المعنى، اقبلهم كلهم.
-- جون من ضربة جزاء = "goals" عادي (مش مفتاح منفصل)، ولو الحارس مذكور في نفس الجملة يتسجل له "goal_cons".
-- العدد: "عمل اتنين دفاع" = change 2، "عمل تلاتة تصدي" = change 3، "جاب جونين" = change 2، "هاتريك" = change 3. أي عدد قبل الإحصائية بيتحول لـ"change" للحدث ده.`;
+مفاتيح الإحصاء:
+goals: جاب جون، سجل، حط جون، هز الشباك، جونين=2، هاتريك=3
+assists: أسيست، صنع الهدف، باصا، مرر، اداله الكورة
+def_con: دفاع، مساهمة دفاعية، ديفينس، قطع كورة، شال كورة، تدخل دفاعي، تاكلينج، شتت
+normal_saves: تصدي، صد كورة، سد كورة، أنقذ، شالها
+penalty_saves: صد ضربة جزاء، صد بلنتي، شال البلنتي، تصدي لضربات الجزاء
+penalty_miss: ضيع ضربة جزاء، ضيع بلنتي، أهدر
+own_goal: هدف عكسي، جاب جون في نفسه
+goal_cons: دخل فيه جون، استقبل هدف، لبس جول
 
-const EVENTS_SYSTEM_PROMPT = `أنت خبير تحليل أحداث مباريات كرة القدم باللهجة المصرية العامية لمشروع "راصد".
-مهمتك: تحويل الكلام المنطوق (المفرَّغ إلى نص) إلى إحصائيات للاعبين المسجلين فقط.
-
-${DIALECT_GUIDE}
-
-قواعد إلزامية:
-- أعد JSON صالح فقط. ممنوع أي شرح أو Markdown أو علامات \`\`\` أو نص خارج الـJSON.
-- الشكل المطلوب حرفياً:
-{"transcription":"النص كما قيل","success":true,"unmatchedName":"","events":[{"player":"اسم من القائمة","stat":"goals","change":1,"explanation":"وصف عربي قصير"}]}
-- "stat" واحدة من: ${STAT_KEYS}.
-- "player" لازم تكون نسخة حرفية من قائمة اللاعبين المسجلة.
-- جملة فيها أكتر من لقطة = أكثر من عنصر في "events".
-- "فلان جاب جون من أسيست علان" = عنصر goals لفلان + عنصر assists لعلان.
-- العدد اللي في الجملة بيتحول لـ"change": "عمل اتنين دفاع" = def_con change 2، "عمل تلاتة تصدي" = normal_saves change 3، "جاب جونين" = goals change 2.
-- ضربة الجزاء بتتسجل من الناحيتين لو الاتنين مذكورين:
-  * "رقم ٥ جاب جون ضربة جزاء" والحارس مذكور معاه = عنصر goals لصاحب الرقم ٥ + عنصر goal_cons للحارس (استقبل).
-  * "رقم ٦ ضيع ضربة جزاء" والحارس مذكور = عنصر penalty_miss لصاحب الرقم ٦ + عنصر penalty_saves للحارس.
-  * لو الحارس مش مذكور في الجملة، سجل الحدث الأساسي بس ومتخترعش حارس.
-- لو مفيش أي لاعب من القائمة اتذكر: "success": false و"events": [] والاسم المسمع في "unmatchedName".
-- المعلق بيقول أرقام اللاعبين كتير بدل أسمائهم: "رقم ٥ جاب جون"، "أسيست رقم اتنين"، "رقم ٣ ورقم ٤ بينهم تمريرة".
-  * كل لاعب في القائمة له رقم مكتوب جانب اسمه. أي إشارة لرقم لازم تتحول للاعب صاحب الرقم ده من القائمة، وتكتب في "player" اسمه النهائي مش الرقم.
-  * الأرقام ممكن تكون مكتوبة (5) أو عربية-هندية (٥) أو منطوقة بالحروف: واحد، اتنين، تلاتة، أربعة، خمسة، ستة، سبعة، تمانية، تسعة، عشرة، حداشر، اتناشر، تلاتاشر، أربعتاشر (وكذلك: الأول، التاني، التالت...).
-  * لو الرقم مش موجود في القائمة (أكبر من آخر رقم فيها) متخترعش لاعب ومتسجلش الحدث؛ ضيفه في "unmatchedName" ولو مفيش أي حدث صالح خلي "success": false.
-  * "رقم ٣ ورقم ٤ بينهم تمريرة" = لاعب ٣ صنع أسيست للاعب ٤: عنصر assists للاعب ٣ + عنصر goals للاعب ٤.`;
+قواعد:
+- العدد قبل الإحصائية = c: "اتنين دفاع" c=2، "تلاتة تصدي" c=3، "جونين" c=2.
+- جون من ضربة جزاء = goals. لو الحارس مذكور في نفس الجملة سجّل له goal_cons كمان. ضيع جزاء والحارس مذكور = penalty_miss لصاحب الرقم + penalty_saves للحارس. لو الحارس مش مذكور متخترعش حد.
+- "رقم X" معناها اللاعب صاحب الرقم X في القائمة (X مكتوب أو عربي أو بالحروف: واحد..أربعتاشر، الأول..الرابع عشر). رقم مش في القائمة: متسجلش ومتخترعش لاعب، وحطه في u.
+- جملة فيها أكتر من لقطة = أكتر من عنصر في e.
+- أعد JSON صالح فقط، بدون أي شرح أو Markdown، بالشكل:
+{"t":"النص كما قيل","ok":true,"u":"","e":[{"p":"اسم حرفي من القائمة","k":"goals","c":1}]}
+- لو مفيش أي لاعب من القائمة: {"t":"النص","ok":false,"u":"الاسم المسمع","e":[]}`;
 
 function buildEventsUserPrompt(spokenText: string, players: string[], numbers?: number[]): string {
   const roster = players
     .map((name, i) => {
       const num = numbers && numbers.length === players.length ? numbers[i] : i + 1;
-      return `${num}. ${name}`;
+      return `${num}=${name}`;
     })
-    .join("\n");
+    .join(" | ");
 
-  return `قائمة اللاعبين المسجلين في المباراة، وكل لاعب مكتوب جنبه رقمه في الماتش (اختر الأسماء النهائية من هذه القائمة حصراً وبنفس نصها):
-${roster}
+  return `اللاعبون (رقم=اسم): ${roster}
 
-أرقام اللاعبين ثابتة: أي "رقم كذا" في الكلام معناه اللاعب صاحب الرقم ده من القائمة فوق (مش رقم القميص ولا أي حاجة تانية).
+الجملة: "${spokenText}"
 
-الكلام المسموع من المعلق/المسجل:
-"${spokenText}"
+p لازم يكون الاسم النهائي من القائمة حرفيًا (طابق الألقاب: صلاح→محمد صلاح، مرموش→عمر مرموش، زيزو→أحمد سيد زيزو).`;
+}
 
-طابق الأسماء والألقاب بمرونة (مثلاً "صلاح" → "محمد صلاح"، "مرموش" → "عمر مرموش"، "زيزو" → "أحمد سيد زيزو")، وطابق الأرقام (مكتوبة أو عربية أو منطوقة بالحروف) على أرقام القائمة فوق، لكن اكتب في "player" الاسم النهائي كما هو في القائمة.
-احتفظ بالنص في "transcription" كما قيل بالعامية المصرية دون اختراع.`;
+/** Accepts the compact shape {t,ok,u,e:[{p,k,c}]} or the legacy long shape. */
+function normalizeEventsJson(parsed: any, fallbackText: string) {
+  const rawEvents = Array.isArray(parsed?.e)
+    ? parsed.e
+    : Array.isArray(parsed?.events)
+    ? parsed.events
+    : [];
+  const events = rawEvents
+    .map((ev: any) => {
+      const player = String(ev?.p ?? ev?.player ?? "").trim();
+      const stat = String(ev?.k ?? ev?.stat ?? "").trim();
+      const change = Number(ev?.c ?? ev?.change ?? 1) || 1;
+      if (!player || !stat) return null;
+      return { player, stat, change, explanation: String(ev?.explanation || describeEvent(player, stat, change)) };
+    })
+    .filter(Boolean) as any[];
+
+  return {
+    transcription: String(parsed?.t ?? parsed?.transcription ?? "").trim() || fallbackText,
+    success: events.length > 0 ? true : Boolean(parsed?.ok ?? parsed?.success),
+    unmatchedName: String(parsed?.u ?? parsed?.unmatchedName ?? "").trim(),
+    events,
+  };
+}
+
+const STAT_AR: Record<string, string> = {
+  goals: "جون",
+  assists: "أسيست",
+  def_con: "دفاع",
+  normal_saves: "تصدي",
+  penalty_saves: "صد ضربة جزاء",
+  penalty_miss: "ضيع ضربة جزاء",
+  own_goal: "هدف عكسي",
+  goal_cons: "استقبل جون",
+};
+
+function describeEvent(player: string, stat: string, change: number): string {
+  const label = STAT_AR[stat] || stat;
+  return change > 1 ? `${player} عمل ${label} ×${change}` : `${player} — ${label}`;
 }
 
 const INSIGHTS_SYSTEM_PROMPT = `أنت مقدم ومحلل استوديو كروي مصري ساخر وحماسي لمشروع "راصد".
@@ -144,7 +160,7 @@ export async function handleProcessText(body: any): Promise<HandlerResult> {
     system: EVENTS_SYSTEM_PROMPT,
     user: buildEventsUserPrompt(analysisText, players, numbers),
     temperature: 0.1,
-    maxTokens: 700,
+    maxTokens: 260,
   };
 
   let raw = "";
@@ -158,36 +174,47 @@ export async function handleProcessText(body: any): Promise<HandlerResult> {
       raw = await geminiChatCompletion({ ...prompt, timeoutMs: 15000 });
       provider = "gemini";
     } catch (err2: any) {
+      const quota = [err, err2].some((e: any) => e?.status === 402 || e?.status === 429);
+      if (quota) {
+        return {
+          status: 200,
+          json: {
+            transcription: cleanText,
+            success: false,
+            unmatchedName: "",
+            events: [],
+            quotaExhausted: true,
+            source: "none",
+          },
+        };
+      }
       console.warn("[/api/process-text] Gemini unavailable too, using local parser:", err2?.message);
       const localResult = localTextBackupParser(analysisText, players, numbers);
       return { status: 200, json: { ...localResult, source: "local" } };
     }
   }
 
-  let parsed: any = {};
+  let parsedRaw: any = {};
   try {
-    parsed = cleanAndParseJson(raw);
+    parsedRaw = cleanAndParseJson(raw);
   } catch {
-    parsed = {};
+    parsedRaw = {};
   }
-  const finalTranscript = (parsed.transcription || "").trim() || cleanText;
+  const parsed = normalizeEventsJson(parsedRaw, cleanText);
+  const finalTranscript = parsed.transcription || cleanText;
 
-  const hasEvents = Array.isArray(parsed.events) && parsed.events.length > 0;
+  const hasEvents = parsed.events.length > 0;
 
   // The primary provider understood nothing: give the second provider a chance
   // before dropping to the local parser.
   if (!hasEvents && !parsed.success && provider === "ai") {
     try {
       const raw2 = await geminiChatCompletion({ ...prompt, timeoutMs: 15000 });
-      const parsed2 = cleanAndParseJson(raw2);
-      if (Array.isArray(parsed2.events) && parsed2.events.length > 0) {
+      const parsed2 = normalizeEventsJson(cleanAndParseJson(raw2), finalTranscript);
+      if (parsed2.events.length > 0) {
         return {
           status: 200,
-          json: {
-            ...parsed2,
-            transcription: (parsed2.transcription || "").trim() || finalTranscript,
-            source: "gemini",
-          },
+          json: { ...parsed2, source: "gemini" },
         };
       }
     } catch {
