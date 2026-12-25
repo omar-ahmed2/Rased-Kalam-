@@ -63,7 +63,32 @@ function levenshtein(a: string, b: string): number {
   return dp[m][n];
 }
 
-export function localTextBackupParser(text: string, players: string[]) {
+const AR_NUMBER_WORDS: Record<string, number> = {
+  "واحد": 1, "واحده": 1, "اول": 1, "الاول": 1,
+  "اتنين": 2, "اثنين": 2, "تاني": 2, "التاني": 2,
+  "تلاته": 3, "ثلاثه": 3, "تالت": 3, "التالت": 3,
+  "اربعه": 4, "رابع": 4, "الرابع": 4,
+  "خمسه": 5, "خامس": 5, "الخامس": 5,
+  "سته": 6, "سادس": 6, "السادس": 6,
+  "سبعه": 7, "سابع": 7, "السابع": 7,
+  "تمانيه": 8, "ثمانيه": 8, "تامن": 8, "الثامن": 8,
+  "تسعه": 9, "تاسع": 9, "التاسع": 9,
+  "عشره": 10, "عاشر": 10, "العاشر": 10,
+  "حداشر": 11, "احداشر": 11, "الحادي عشر": 11,
+  "اتناشر": 12, "اتناعشر": 12, "اثناعشر": 12, "الثاني عشر": 12,
+  "تلاتاشر": 13, "تلتاشر": 13, "الثالث عشر": 13,
+  "اربعطاشر": 14, "اربعتاشر": 14, "الرابع عشر": 14,
+};
+
+const AR_DIGITS = "٠١٢٣٤٥٦٧٨٩";
+
+function toAsciiDigits(str: string): string {
+  return (str || "")
+    .replace(/[٠-٩]/g, (d) => String(AR_DIGITS.indexOf(d)))
+    .replace(/[۰-۹]/g, (d) => String("۰۱۲۳۴۵۶۷۸۹".indexOf(d)));
+}
+
+export function localTextBackupParser(text: string, players: string[], numbers?: number[]) {
   const textClean = (text || "").trim();
   if (!textClean || players.length === 0) {
     return {
@@ -134,6 +159,46 @@ export function localTextBackupParser(text: string, players: string[]) {
     return matches;
   };
 
+  // "رقم ٥" / "رقم خمسة" / "الرقم ١٢" -> the player who wears that number in this match.
+  const findPlayersByNumber = (normClause: string) => {
+    const matches: Array<{ player: string; index: number }> = [];
+    const ascii = normalizeArabic(toAsciiDigits(normClause));
+    const tokens = ascii.split(" ").filter(Boolean);
+    const usedNumbers = new Set<number>();
+
+    for (let i = 0; i < tokens.length; i++) {
+      const t = tokens[i];
+      if (t !== "رقم" && t !== "الرقم" && t !== "نمره" && t !== "نمرة") continue;
+      let value: number | null = null;
+      let consumed = 1;
+      const next = tokens[i + 1];
+      if (next) {
+        if (/^[0-9]{1,2}$/.test(next)) {
+          value = parseInt(next, 10);
+        } else if (AR_NUMBER_WORDS[next] !== undefined) {
+          value = AR_NUMBER_WORDS[next];
+        } else if (tokens[i + 2] && AR_NUMBER_WORDS[`${next} ${tokens[i + 2]}`] !== undefined) {
+          value = AR_NUMBER_WORDS[`${next} ${tokens[i + 2]}`];
+          consumed = 2;
+        }
+      }
+      if (value === null) continue;
+      i += consumed;
+
+      const idx =
+        numbers && numbers.length === players.length
+          ? numbers.findIndex((n) => n === value)
+          : value - 1;
+      if (idx < 0 || idx >= players.length) continue; // unknown number: never invent a player
+      const player = players[idx];
+      if (usedNumbers.has(value)) continue;
+      usedNumbers.add(value);
+      matches.push({ player, index: ascii.indexOf(t) });
+    }
+
+    return matches;
+  };
+
   const detectStat = (normClause: string) => {
     const has = (ks: string[]) => ks.some((k) => normClause.includes(normalizeArabic(k)));
     if (has(["صد ضربه جزاء", "صد بلنتي", "شال بلنتي", "شال ضربه جزاء", "مسك بلنتي", "تصدى لبلنتي"])) {
@@ -169,8 +234,27 @@ export function localTextBackupParser(text: string, players: string[]) {
 
   for (const clause of clauses) {
     const normClause = normalizeArabic(clause.toLowerCase());
-    const found = findPlayersInClause(normClause);
+    const byName = findPlayersInClause(normClause);
+    const byNumber = findPlayersByNumber(normClause);
+    const merged: Array<{ player: string; index: number }> = [];
+    const seenPlayers = new Set<string>();
+    [...byName, ...byNumber]
+      .sort((a, b) => a.index - b.index)
+      .forEach((m) => {
+        if (seenPlayers.has(m.player)) return;
+        seenPlayers.add(m.player);
+        merged.push(m);
+      });
+    const found = merged;
     if (found.length === 0) continue;
+
+    const hasAnyStatWord = [
+      "هدف", "جول", "جون", "سجل", "احرز", "جاب", "حط", "اسيست", "صنع", "صناعه", "باصا", "باسا",
+      "باصي", "مرر", "بمساعده", "مساعده", "قطع", "افتكاك", "تشتيت", "شتت", "تاكلينج", "دفاع",
+      "عرقله", "ضغط", "بلوك", "خلص", "خطف", "تصدي", "تصدى", "صد", "انقاذ", "انقذ", "شال",
+      "مسك الكوره", "حاشها", "بلنتي", "جزاء", "عكسي", "ذاتي", "استقبل", "اهتزت", "لبس",
+    ].some((k) => normClause.includes(normalizeArabic(k)));
+    if (!hasAnyStatWord) continue; // unclear clause: record nothing instead of inventing a goal
 
     const hasGoalWord = ["هدف", "جول", "جون", "سجل", "احرز", "جاب", "حط"].some((k) => normClause.includes(normalizeArabic(k)));
     const hasAssistWord = ["اسيست", "صنع", "صناعه", "باصا", "باسا", "باصي", "مرر", "بمساعده", "مساعده", "لعبها"].some((k) => normClause.includes(normalizeArabic(k)));
@@ -433,16 +517,30 @@ ${DIALECT_GUIDE}
 - "player" لازم تكون نسخة حرفية من قائمة اللاعبين المسجلة.
 - جملة فيها أكتر من لقطة = أكثر من عنصر في "events".
 - "فلان جاب جون من أسيست علان" = عنصر goals لفلان + عنصر assists لعلان.
-- لو مفيش أي لاعب من القائمة اتذكر: "success": false و"events": [] والاسم المسمع في "unmatchedName".`;
+- لو مفيش أي لاعب من القائمة اتذكر: "success": false و"events": [] والاسم المسمع في "unmatchedName".
+- المعلق بيقول أرقام اللاعبين كتير بدل أسمائهم: "رقم ٥ جاب جون"، "أسيست رقم اتنين"، "رقم ٣ ورقم ٤ بينهم تمريرة".
+  * كل لاعب في القائمة له رقم مكتوب جانب اسمه. أي إشارة لرقم لازم تتحول للاعب صاحب الرقم ده من القائمة، وتكتب في "player" اسمه النهائي مش الرقم.
+  * الأرقام ممكن تكون مكتوبة (5) أو عربية-هندية (٥) أو منطوقة بالحروف: واحد، اتنين، تلاتة، أربعة، خمسة، ستة، سبعة، تمانية، تسعة، عشرة، حداشر، اتناشر، تلاتاشر، أربعتاشر (وكذلك: الأول، التاني، التالت...).
+  * لو الرقم مش موجود في القائمة (أكبر من آخر رقم فيها) متخترعش لاعب ومتسجلش الحدث؛ ضيفه في "unmatchedName" ولو مفيش أي حدث صالح خلي "success": false.
+  * "رقم ٣ ورقم ٤ بينهم تمريرة" = لاعب ٣ صنع أسيست للاعب ٤: عنصر assists للاعب ٣ + عنصر goals للاعب ٤.`;
 
-function buildEventsUserPrompt(spokenText: string, players: string[]): string {
-  return `قائمة اللاعبين المسجلين في المباراة (اختر الأسماء النهائية من هذه القائمة حصراً وبنفس نصها):
-[${players.join(" | ")}]
+function buildEventsUserPrompt(spokenText: string, players: string[], numbers?: number[]): string {
+  const roster = players
+    .map((name, i) => {
+      const num = numbers && numbers.length === players.length ? numbers[i] : i + 1;
+      return `${num}. ${name}`;
+    })
+    .join("\n");
+
+  return `قائمة اللاعبين المسجلين في المباراة، وكل لاعب مكتوب جنبه رقمه في الماتش (اختر الأسماء النهائية من هذه القائمة حصراً وبنفس نصها):
+${roster}
+
+أرقام اللاعبين ثابتة: أي "رقم كذا" في الكلام معناه اللاعب صاحب الرقم ده من القائمة فوق (مش رقم القميص ولا أي حاجة تانية).
 
 الكلام المسموع من المعلق/المسجل:
 "${spokenText}"
 
-طابق الأسماء والألقاب بمرونة (مثلاً "صلاح" → "محمد صلاح"، "مرموش" → "عمر مرموش"، "زيزو" → "أحمد سيد زيزو")، لكن اكتب في "player" الاسم النهائي كما هو في القائمة.
+طابق الأسماء والألقاب بمرونة (مثلاً "صلاح" → "محمد صلاح"، "مرموش" → "عمر مرموش"، "زيزو" → "أحمد سيد زيزو")، وطابق الأرقام (مكتوبة أو عربية أو منطوقة بالحروف) على أرقام القائمة فوق، لكن اكتب في "player" الاسم النهائي كما هو في القائمة.
 احتفظ بالنص في "transcription" كما قيل بالعامية المصرية دون اختراع.`;
 }
 
@@ -490,7 +588,7 @@ export function healthPayload() {
 
 /** Text (or on-device speech transcript) -> match events. */
 export async function handleProcessText(body: any): Promise<HandlerResult> {
-  const { text, players } = body || {};
+  const { text, players, numbers } = body || {};
 
   if (!text || typeof text !== "string" || !text.trim()) {
     return { status: 400, json: { error: "النص المدخل فارغ." } };
@@ -504,7 +602,7 @@ export async function handleProcessText(body: any): Promise<HandlerResult> {
   try {
     const raw = await chatCompletion({
       system: EVENTS_SYSTEM_PROMPT,
-      user: buildEventsUserPrompt(cleanText, players),
+      user: buildEventsUserPrompt(cleanText, players, numbers),
       temperature: 0.1,
       maxTokens: 700,
       timeoutMs: 24000,
@@ -517,7 +615,7 @@ export async function handleProcessText(body: any): Promise<HandlerResult> {
       (!Array.isArray(parsed.events) || parsed.events.length === 0) &&
       !parsed.success
     ) {
-      const localCheck = localTextBackupParser(finalTranscript, players);
+      const localCheck = localTextBackupParser(finalTranscript, players, numbers);
       if (localCheck.success && localCheck.events.length > 0) {
         return { status: 200, json: { ...localCheck, transcription: finalTranscript, source: "ai+local" } };
       }
@@ -529,7 +627,7 @@ export async function handleProcessText(body: any): Promise<HandlerResult> {
     };
   } catch (err: any) {
     console.warn("[/api/process-text] SovereignEG unavailable, using local parser:", err?.message);
-    const localResult = localTextBackupParser(cleanText, players);
+    const localResult = localTextBackupParser(cleanText, players, numbers);
     return { status: 200, json: { ...localResult, source: "local" } };
   }
 }

@@ -2300,6 +2300,7 @@ ${normalized.adviceB ? `**نقطة القوة:** ${normalized.adviceB.strength}\
                     <div className="lg:col-span-2 min-w-0 flex flex-col gap-6">
                       <AudioRecorder
                         players={[...playersA.map((p) => p.name), ...playersB.map((p) => p.name)]}
+                        numbers={[...playersA.map((_, i) => i + 1), ...playersB.map((_, i) => 8 + i)]}
                         onEventsProcessed={handleEventsProcessed}
                         activeMatch={matchStatus === "active"}
                         isOnline={isOnline}

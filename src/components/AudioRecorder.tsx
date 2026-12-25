@@ -16,6 +16,7 @@ import { playMicToggle } from "../utils/soundEffects";
 
 interface AudioRecorderProps {
   players: string[];
+  numbers?: number[];
   onEventsProcessed: (
     events: any[],
     transcription: string,
@@ -52,6 +53,7 @@ const QUICK_SAMPLE_PHRASES = [
 
 export default function AudioRecorder({
   players,
+  numbers,
   onEventsProcessed,
   activeMatch,
   isOnline,
@@ -268,7 +270,7 @@ export default function AudioRecorder({
           {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ text: cleaned, players }),
+            body: JSON.stringify({ text: cleaned, players, numbers }),
           },
           20000
         );
