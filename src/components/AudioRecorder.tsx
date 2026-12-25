@@ -96,6 +96,17 @@ export default function AudioRecorder({
   // Hands-free: the mic stays listening on the match screen and every spoken
   // sentence is logged the moment the speaker pauses.
   const [handsFree, setHandsFree] = useState(true);
+  // Two engines: the browser's Web Speech service (fast when it works) and a
+  // MediaRecorder upload that is transcribed on our server (always available).
+  const [micEngine, setMicEngine] = useState<"speech" | "recorder">(
+    hasSpeechSupport ? "speech" : "recorder"
+  );
+  const mediaRecorderRef = useRef<any>(null);
+  const mediaStreamRef = useRef<any>(null);
+  const mediaChunksRef = useRef<any[]>([]);
+  const audioCtxRef = useRef<any>(null);
+  const silenceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [transcribing, setTranscribing] = useState(false);
   const autoFlushTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
@@ -155,6 +166,183 @@ export default function AudioRecorder({
     }
   };
 
+  const cleanupRecorder = () => {
+    if (silenceTimerRef.current) {
+      clearTimeout(silenceTimerRef.current);
+      silenceTimerRef.current = null;
+    }
+    try {
+      audioCtxRef.current?.close?.();
+    } catch {}
+    audioCtxRef.current = null;
+    try {
+      mediaStreamRef.current?.getTracks?.().forEach((t: any) => t.stop());
+    } catch {}
+    mediaStreamRef.current = null;
+    mediaRecorderRef.current = null;
+  };
+
+  // Phones record webm/opus, which the transcription model cannot decode, so the
+  // clip is decoded here and re-encoded as 16k mono WAV before it is uploaded.
+  const toWavBlob = async (blob: Blob): Promise<{ blob: Blob; mimeType: string }> => {
+    try {
+      const Ctx = (window as any).AudioContext || (window as any).webkitAudioContext;
+      const Offline = (window as any).OfflineAudioContext || (window as any).webkitOfflineAudioContext;
+      if (!Ctx || !Offline) return { blob, mimeType: blob.type || "audio/webm" };
+      const arr = await blob.arrayBuffer();
+      const ctx = new Ctx();
+      const decoded = await ctx.decodeAudioData(arr.slice(0));
+      try {
+        await ctx.close();
+      } catch {}
+      const rate = 16000;
+      const frames = Math.max(1, Math.ceil(decoded.duration * rate));
+      const offline = new Offline(1, frames, rate);
+      const src = offline.createBufferSource();
+      src.buffer = decoded;
+      src.connect(offline.destination);
+      src.start();
+      const rendered = await offline.startRendering();
+      const samples = rendered.getChannelData(0);
+      const buffer = new ArrayBuffer(44 + samples.length * 2);
+      const view = new DataView(buffer);
+      const writeStr = (offset: number, text: string) => {
+        for (let i = 0; i < text.length; i++) view.setUint8(offset + i, text.charCodeAt(i));
+      };
+      writeStr(0, "RIFF");
+      view.setUint32(4, 36 + samples.length * 2, true);
+      writeStr(8, "WAVE");
+      writeStr(12, "fmt ");
+      view.setUint32(16, 16, true);
+      view.setUint16(20, 1, true);
+      view.setUint16(22, 1, true);
+      view.setUint32(24, rate, true);
+      view.setUint32(28, rate * 2, true);
+      view.setUint16(32, 2, true);
+      view.setUint16(34, 16, true);
+      writeStr(36, "data");
+      view.setUint32(40, samples.length * 2, true);
+      let offset = 44;
+      for (let i = 0; i < samples.length; i++, offset += 2) {
+        const sample = Math.max(-1, Math.min(1, samples[i]));
+        view.setInt16(offset, sample < 0 ? sample * 0x8000 : sample * 0x7fff, true);
+      }
+      return { blob: new Blob([buffer], { type: "audio/wav" }), mimeType: "audio/wav" };
+    } catch {
+      return { blob, mimeType: blob.type || "audio/webm" };
+    }
+  };
+
+  const transcribeClip = async (blob: Blob) => {
+    if (!blob || blob.size < 600) {
+      setError("مسمعتش كلام واضح — قرّب من المايك أو اكتب الحدث بالأسفل.");
+      return;
+    }
+    setTranscribing(true);
+    try {
+      const converted = await toWavBlob(blob);
+      const buf = await converted.blob.arrayBuffer();
+      const bytes = new Uint8Array(buf);
+      let binary = "";
+      const step = 0x8000;
+      for (let i = 0; i < bytes.length; i += step) {
+        binary += String.fromCharCode.apply(null, Array.from(bytes.subarray(i, i + step)) as any);
+      }
+      const audioBase64 = btoa(binary);
+      const res = await fetch("/api/transcribe", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ audioBase64, mimeType: converted.mimeType }),
+      });
+      const data = await res.json().catch(() => ({} as any));
+      const text = String(data?.text || "").trim();
+      if (!res.ok || !text) {
+        setError("تحويل الصوت مش متاح دلوقتي — اكتب الحدث بالأسفل وسيتم تحليله فورًا.");
+        return;
+      }
+      setError(null);
+      setLiveTranscript(text);
+      submitTextToAi(text);
+    } catch {
+      setError("تحويل الصوت مش متاح دلوقتي — اكتب الحدث بالأسفل وسيتم تحليله فورًا.");
+    } finally {
+      setTranscribing(false);
+    }
+  };
+
+  const stopRecorder = () => {
+    isRecordingRef.current = false;
+    setIsRecording(false);
+    try {
+      if (mediaRecorderRef.current && mediaRecorderRef.current.state !== "inactive") {
+        mediaRecorderRef.current.stop();
+      }
+    } catch {}
+  };
+
+  const startRecorder = async () => {
+    if (isRecordingRef.current) return;
+    try {
+      onRecordingStart?.();
+    } catch {}
+    setError(null);
+    setLiveTranscript("");
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      mediaStreamRef.current = stream;
+      const mr = new MediaRecorder(stream);
+      mediaRecorderRef.current = mr;
+      mediaChunksRef.current = [];
+      mr.ondataavailable = (ev: any) => {
+        if (ev?.data && ev.data.size > 0) mediaChunksRef.current.push(ev.data);
+      };
+      mr.onstop = () => {
+        const type = mr.mimeType || "audio/webm";
+        const blob = new Blob(mediaChunksRef.current, { type });
+        mediaChunksRef.current = [];
+        cleanupRecorder();
+        void transcribeClip(blob);
+      };
+      mr.start();
+      isRecordingRef.current = true;
+      setIsRecording(true);
+
+      // Stop by itself once the speaker pauses, so the log keeps filling hands-free.
+      const Ctx = (window as any).AudioContext || (window as any).webkitAudioContext;
+      if (Ctx) {
+        const ctx = new Ctx();
+        audioCtxRef.current = ctx;
+        const src = ctx.createMediaStreamSource(stream);
+        const analyser = ctx.createAnalyser();
+        analyser.fftSize = 1024;
+        src.connect(analyser);
+        const data = new Uint8Array(analyser.fftSize);
+        let lastLoud = Date.now();
+        const started = Date.now();
+        const tick = () => {
+          if (!isRecordingRef.current) return;
+          analyser.getByteTimeDomainData(data);
+          let peak = 0;
+          for (let i = 0; i < data.length; i++) peak = Math.max(peak, Math.abs(data[i] - 128));
+          if (peak > 6) lastLoud = Date.now();
+          const quietFor = Date.now() - lastLoud;
+          const totalFor = Date.now() - started;
+          if ((quietFor > 1500 && totalFor > 1200) || totalFor > 15000) {
+            stopRecorder();
+            return;
+          }
+          silenceTimerRef.current = setTimeout(tick, 120);
+        };
+        tick();
+      }
+    } catch {
+      cleanupRecorder();
+      isRecordingRef.current = false;
+      setIsRecording(false);
+      setError("مش قادر أوصل للمايك. اسمح للمتصفح بالوصول للميكروفون أو اكتب الحدث بالأسفل.");
+    }
+  };
+
   // One spoken sentence -> one log entry, as soon as the speaker pauses.
   const flushUtterance = () => {
     if (autoFlushTimerRef.current) {
@@ -189,19 +377,20 @@ export default function AudioRecorder({
 
   // Start listening by itself on the match screen (hands-free).
   useEffect(() => {
-    if (!activeMatch || !handsFree || !hasSpeechSupport) return;
+    if (!activeMatch || !handsFree) return;
     if (isRecordingRef.current) return;
     const timer = setTimeout(() => {
       if (!isRecordingRef.current) {
         try {
-          startRecording();
+          if (micEngine === "recorder") void startRecorder();
+          else startRecording();
         } catch {
           // the mic button stays available if the browser blocks auto-start
         }
       }
     }, 700);
     return () => clearTimeout(timer);
-  }, [activeMatch, handsFree]);
+  }, [activeMatch, handsFree, micEngine]);
 
   const startRecording = () => {
     try {
@@ -264,8 +453,12 @@ export default function AudioRecorder({
 
         if (code === "not-allowed" || code === "service-not-allowed") {
           setError("يرجى السماح بالوصول للميكروفون من إعدادات المتصفح.");
-        } else if (code === "network") {
-          setError("تعذر الاتصال بخدمة التعرف الفوري للصوت. يمكنك كتابة الحدث مباشرة بالأسفل وسيتم تحليله فوراً.");
+        } else if (code === "network" || code === "service-not-allowed" || code === "language-not-supported") {
+          // The browser's speech service is unreachable: record and transcribe on
+          // our server instead, so the mic keeps working.
+          setMicEngine("recorder");
+          setError(null);
+          void startRecorder();
         } else {
           setError("تعذر تشغيل التحويل الفوري للصوت. جرّب التحدث مجدداً أو اكتب الحدث بالأسفل.");
         }
@@ -571,11 +764,11 @@ export default function AudioRecorder({
           }`}
           aria-pressed={handsFree}
         >
-          {hasSpeechSupport
-            ? handsFree
-              ? "الاستماع التلقائي شغال"
-              : "الاستماع التلقائي مقفول"
-            : "الكتابة السريعة نشطة"}
+          {handsFree
+            ? micEngine === "recorder"
+              ? "الاستماع التلقائي شغال (تحويل عندنا)"
+              : "الاستماع التلقائي شغال"
+            : "الاستماع التلقائي مقفول"}
         </button>
       </div>
 
@@ -584,8 +777,16 @@ export default function AudioRecorder({
         <button
           type="button"
           id="voice-mic-trigger"
-          disabled={!hasSpeechSupport}
-          onClick={isRecording ? stopRecording : startRecording}
+          onClick={() => {
+            if (isRecording) {
+              if (micEngine === "recorder") stopRecorder();
+              else stopRecording();
+            } else if (micEngine === "recorder") {
+              void startRecorder();
+            } else {
+              startRecording();
+            }
+          }}
           className={`w-20 h-20 sm:w-24 sm:h-24 rounded-3xl flex items-center justify-center transition-all cursor-pointer active:scale-95 disabled:opacity-50 disabled:cursor-not-allowed ${
             isRecording
               ? "bg-red-600 hover:bg-red-700 text-white ring-4 ring-red-200"
@@ -601,9 +802,16 @@ export default function AudioRecorder({
         </button>
 
         <div className="mt-3 text-center">
-          {isRecording ? (
+          {transcribing ? (
+            <span className="inline-flex items-center gap-2 text-sm font-black text-[#15803D]">
+              <Loader2 className="w-4 h-4 animate-spin" />
+              <span>جاري تحويل الصوت لنص...</span>
+            </span>
+          ) : isRecording ? (
             <span className="text-sm font-black text-red-600">
-              {handsFree
+              {micEngine === "recorder"
+                ? "بيسجل الصوت... أول ما تسكت هيتحول ويتسجل لوحده"
+                : handsFree
                 ? "المايك مفتوح ومستمع... اتكلم عادي وكل جملة تتحول لسجل في لحظتها"
                 : "جاري الاستماع الآن... اضغط للإيقاف والتوزيع في الجدول"}
             </span>
@@ -614,11 +822,11 @@ export default function AudioRecorder({
             </span>
           ) : (
             <span className="text-sm font-black text-slate-800">
-              {hasSpeechSupport
-                ? handsFree
-                  ? "المايك بيبدأ لوحده — لو وقف اضغط المايك"
-                  : "اضغط وتحدث فوراً — يتحول لنص ويتحلل"
-                : "اكتب الحدث بالأسفل وسيتم تحليله فوراً"}
+              {micEngine === "recorder"
+                ? "المايك بيسجل ويرفع الصوت يتحول عندنا على السيرفر"
+                : handsFree
+                ? "المايك بيبدأ لوحده — لو وقف اضغط المايك"
+                : "اضغط وتحدث فوراً — يتحول لنص ويتحلل"}
             </span>
           )}
         </div>
