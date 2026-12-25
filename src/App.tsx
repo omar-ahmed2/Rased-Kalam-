@@ -2060,7 +2060,10 @@ ${normalized.adviceB ? `**نقطة القوة:** ${normalized.adviceB.strength}\
                       <button
                         type="button"
                         onClick={() => setCurrentTab("leaders")}
-                        className="relative overflow-hidden bg-[#14532D] hover:bg-[#166534] border-2 border-[#16A34A] text-white rounded-3xl p-4 flex flex-col justify-between text-right min-h-[126px] transition-colors cursor-pointer"
+                        data-tile="leaders"
+                        className={`relative overflow-hidden bg-[#14532D] hover:bg-[#166534] border-2 border-[#16A34A] text-white rounded-3xl p-4 flex flex-col justify-between text-right min-h-[126px] transition-colors cursor-pointer ${
+                          matchMode === "single" ? "col-span-2" : ""
+                        }`}
                       >
                         <img
                           src={bentoPitchImg}
