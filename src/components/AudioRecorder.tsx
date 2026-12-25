@@ -36,6 +36,7 @@ interface AudioRecorderProps {
   iconColor?: string;
   inputFocus?: string;
   buttonShadow?: string;
+  onRecordingStart?: () => void;
 }
 
 const WAVE_BAR_DELAYS = [
@@ -122,6 +123,9 @@ export default function AudioRecorder({
   };
 
   const startRecording = () => {
+    try {
+      onRecordingStart?.();
+    } catch {}
     setError(null);
     setIsEditingLast(false);
     accumulatedFinalRef.current = "";
@@ -293,6 +297,9 @@ export default function AudioRecorder({
   const handleSendText = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!manualText.trim()) return;
+    try {
+      onRecordingStart?.();
+    } catch {}
     const textVal = manualText.trim();
     setManualText("");
     await submitTextToAi(textVal);

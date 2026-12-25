@@ -1,6 +1,6 @@
 import { Player, PlayerStats } from "../types";
 import { Plus, Minus, User, Shield, Download, Image as ImageIcon, ChevronLeft, X } from "lucide-react";
-import { useState, useRef } from "react";
+import { useState, useRef, useEffect } from "react";
 import { toPng } from "html-to-image";
 import { calculatePlayerLiveRating, getRatingColorClass } from "../utils/playerRatings";
 import { playGoalHorn, playStatClick } from "../utils/soundEffects";
@@ -18,6 +18,7 @@ interface StatsTableProps {
   badgeLight?: string;
   iconColor?: string;
   startIndex?: number;
+  collapseSignal?: number;
 }
 
 export default function StatsTable({
@@ -26,10 +27,40 @@ export default function StatsTable({
   teamName,
   teamSide = "A",
   startIndex = 1,
+  collapseSignal,
 }: StatsTableProps) {
   const cardRef = useRef<HTMLDivElement>(null);
   const [isImageExporting, setIsImageExporting] = useState(false);
   const [openPlayerId, setOpenPlayerId] = useState<string | null>(null);
+  const prevStatsRef = useRef<Record<string, number> | null>(null);
+
+  // Auto-open the card of whichever player just had a stat recorded (buttons, voice or AI),
+  // and keep only one card open at a time.
+  useEffect(() => {
+    const sums: Record<string, number> = {};
+    players.forEach((p) => {
+      sums[p.id] = Object.values(p.stats || {}).reduce((a, b) => a + (Number(b) || 0), 0);
+    });
+    const prev = prevStatsRef.current;
+    prevStatsRef.current = sums;
+    if (!prev) return;
+    let changedId: string | null = null;
+    players.forEach((p) => {
+      if (prev[p.id] !== undefined && sums[p.id] !== prev[p.id]) changedId = p.id;
+    });
+    if (!changedId) return;
+    setOpenPlayerId(changedId);
+    const el = document.getElementById(`player-card-${changedId}`);
+    if (el && typeof el.scrollIntoView === "function") {
+      el.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    }
+  }, [players]);
+
+  // A new recording started: close whatever card was open so the next stat opens cleanly.
+  useEffect(() => {
+    if (collapseSignal === undefined) return;
+    setOpenPlayerId(null);
+  }, [collapseSignal]);
 
   const isTeamA = teamSide === "A";
   const accentHex = isTeamA ? "#15803D" : "#1D4ED8";

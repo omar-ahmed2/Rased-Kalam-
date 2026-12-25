@@ -238,6 +238,7 @@ export default function App() {
   const [newPlayerNameB, setNewPlayerNameB] = useState("");
   const [activeFeedTab, setActiveFeedTab] = useState<"feed" | "momentum" | "highlights" | "mvp">("feed");
 
+  const [statsCollapseSignal, setStatsCollapseSignal] = useState(0);
   const [matchStatus, setMatchStatus] = useState<"setup" | "active" | "finished">(() => {
     const val = safeStorageGetString("kawera_match_status", "setup");
     return val === "active" || val === "finished" ? val : "setup";
@@ -2303,6 +2304,7 @@ ${normalized.adviceB ? `**نقطة القوة:** ${normalized.adviceB.strength}\
                         activeMatch={matchStatus === "active"}
                         isOnline={isOnline}
                         onQueueOfflineEvent={handleQueueEvent}
+                        onRecordingStart={() => setStatsCollapseSignal((n) => n + 1)}
                       />
 
                       <StatsTable
@@ -2311,6 +2313,7 @@ ${normalized.adviceB ? `**نقطة القوة:** ${normalized.adviceB.strength}\
                         teamName={teamNameA}
                         teamSide="A"
                         startIndex={1}
+                        collapseSignal={statsCollapseSignal}
                       />
 
                       <StatsTable
@@ -2319,6 +2322,7 @@ ${normalized.adviceB ? `**نقطة القوة:** ${normalized.adviceB.strength}\
                         teamName={teamNameB}
                         teamSide="B"
                         startIndex={8}
+                        collapseSignal={statsCollapseSignal}
                       />
                     </div>
 
