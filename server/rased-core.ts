@@ -1,7 +1,7 @@
 // راصد — shared server logic (works in the local Express dev server and in
 // Vercel serverless functions). All AI work goes through SovereignEG.
 
-import { chatCompletion, geminiChatCompletion, getGeminiConfig, getSovereignConfig } from "./sovereign";
+import { chatCompletion, geminiChatCompletion, getGeminiConfig, getSovereignConfig, lastChatUsage } from "./sovereign";
 import {
   cleanAndParseJson,
   localGenerateMatchInsightsDual,
@@ -134,6 +134,12 @@ export async function handleProcessText(body: any): Promise<HandlerResult> {
   const cleanText = text.trim();
   const analysisText = normalizeSpokenText(cleanText);
 
+  // Benchmark-only: lets a guarded caller try another model without a redeploy.
+  const benchModel =
+    process.env.BENCH_KEY && body?.benchKey === process.env.BENCH_KEY
+      ? String(body?.benchModel || "")
+      : "";
+
   const prompt = {
     system: EVENTS_SYSTEM_PROMPT,
     user: buildEventsUserPrompt(analysisText, players, numbers),
@@ -145,7 +151,7 @@ export async function handleProcessText(body: any): Promise<HandlerResult> {
   let provider: "ai" | "gemini" = "ai";
 
   try {
-    raw = await chatCompletion({ ...prompt, timeoutMs: 24000 });
+    raw = await chatCompletion({ ...prompt, timeoutMs: 24000, model: benchModel || undefined });
   } catch (err: any) {
     console.warn("[/api/process-text] SovereignEG unavailable, trying Gemini:", err?.message);
     try {
@@ -196,7 +202,12 @@ export async function handleProcessText(body: any): Promise<HandlerResult> {
 
   return {
     status: 200,
-    json: { ...parsed, transcription: finalTranscript, source: provider },
+    json: {
+      ...parsed,
+      transcription: finalTranscript,
+      source: provider,
+      ...(benchModel ? { bench: { model: benchModel, usage: lastChatUsage } } : {}),
+    },
   };
 }
 

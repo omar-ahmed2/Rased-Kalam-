@@ -39,7 +39,12 @@ export interface ChatOptions {
   temperature?: number;
   maxTokens?: number;
   timeoutMs?: number;
+  /** Benchmark-only override (guarded by BENCH_KEY in the handler). */
+  model?: string;
 }
+
+/** Token usage of the last chat completion (used by the benchmark endpoint). */
+export let lastChatUsage: any = null;
 
 /** One chat completion against SovereignEG. Returns the raw assistant text. */
 export async function chatCompletion({
@@ -48,8 +53,11 @@ export async function chatCompletion({
   temperature = 0.2,
   maxTokens = 800,
   timeoutMs = 24000,
+  model: modelOverride,
 }: ChatOptions): Promise<string> {
-  const { apiKey, baseUrl, model } = getSovereignConfig();
+  const cfg = getSovereignConfig();
+  const { apiKey, baseUrl } = cfg;
+  const model = modelOverride || cfg.model;
 
   if (!apiKey) {
     throw new SovereignError("SOVEREIGN_API_KEY is not set", 401);
@@ -93,6 +101,8 @@ export async function chatCompletion({
     } catch {
       throw new SovereignError(`SovereignEG returned non-JSON: ${raw.slice(0, 160)}`, 502);
     }
+
+    lastChatUsage = data?.usage || null;
 
     const content = extractContent(data?.choices?.[0]?.message?.content);
     if (!content) {

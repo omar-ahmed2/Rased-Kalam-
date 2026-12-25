@@ -1,3 +1,6 @@
+// راصد — shared server logic (works in the local Express dev server and in
+// Vercel serverless functions). All AI work goes through SovereignEG.
+
 // Pure parsing / fallback helpers for راصد (no external AI calls).
 // Extracted from the original server.ts so both the dev server and the
 // Vercel serverless functions can share them.
@@ -427,7 +430,12 @@ export interface ChatOptions {
   temperature?: number;
   maxTokens?: number;
   timeoutMs?: number;
+  /** Benchmark-only override (guarded by BENCH_KEY in the handler). */
+  model?: string;
 }
+
+/** Token usage of the last chat completion (used by the benchmark endpoint). */
+export let lastChatUsage: any = null;
 
 /** One chat completion against SovereignEG. Returns the raw assistant text. */
 export async function chatCompletion({
@@ -436,8 +444,11 @@ export async function chatCompletion({
   temperature = 0.2,
   maxTokens = 800,
   timeoutMs = 24000,
+  model: modelOverride,
 }: ChatOptions): Promise<string> {
-  const { apiKey, baseUrl, model } = getSovereignConfig();
+  const cfg = getSovereignConfig();
+  const { apiKey, baseUrl } = cfg;
+  const model = modelOverride || cfg.model;
 
   if (!apiKey) {
     throw new SovereignError("SOVEREIGN_API_KEY is not set", 401);
@@ -481,6 +492,8 @@ export async function chatCompletion({
     } catch {
       throw new SovereignError(`SovereignEG returned non-JSON: ${raw.slice(0, 160)}`, 502);
     }
+
+    lastChatUsage = data?.usage || null;
 
     const content = extractContent(data?.choices?.[0]?.message?.content);
     if (!content) {
@@ -578,9 +591,6 @@ export async function geminiChatCompletion({
     clearTimeout(timer);
   }
 }
-
-// راصد — shared server logic (works in the local Express dev server and in
-// Vercel serverless functions). All AI work goes through SovereignEG.
 
 const STAT_KEYS =
   "goals, assists, def_con, normal_saves, penalty_saves, penalty_miss, own_goal, goal_cons";
@@ -708,6 +718,12 @@ export async function handleProcessText(body: any): Promise<HandlerResult> {
   const cleanText = text.trim();
   const analysisText = normalizeSpokenText(cleanText);
 
+  // Benchmark-only: lets a guarded caller try another model without a redeploy.
+  const benchModel =
+    process.env.BENCH_KEY && body?.benchKey === process.env.BENCH_KEY
+      ? String(body?.benchModel || "")
+      : "";
+
   const prompt = {
     system: EVENTS_SYSTEM_PROMPT,
     user: buildEventsUserPrompt(analysisText, players, numbers),
@@ -719,7 +735,7 @@ export async function handleProcessText(body: any): Promise<HandlerResult> {
   let provider: "ai" | "gemini" = "ai";
 
   try {
-    raw = await chatCompletion({ ...prompt, timeoutMs: 24000 });
+    raw = await chatCompletion({ ...prompt, timeoutMs: 24000, model: benchModel || undefined });
   } catch (err: any) {
     console.warn("[/api/process-text] SovereignEG unavailable, trying Gemini:", err?.message);
     try {
@@ -770,7 +786,12 @@ export async function handleProcessText(body: any): Promise<HandlerResult> {
 
   return {
     status: 200,
-    json: { ...parsed, transcription: finalTranscript, source: provider },
+    json: {
+      ...parsed,
+      transcription: finalTranscript,
+      source: provider,
+      ...(benchModel ? { bench: { model: benchModel, usage: lastChatUsage } } : {}),
+    },
   };
 }
 
