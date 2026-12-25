@@ -454,7 +454,8 @@ export default function StatsTable({
               id="share-whatsapp-btn"
             >
               <Send className="w-3.5 h-3.5 shrink-0" />
-              <span>{isSharing ? "جاري التجهيز..." : "ابعته على الواتس"}</span>
+              <span className="hidden sm:inline">{isSharing ? "جاري التجهيز..." : "ابعته على الواتس"}</span>
+              <span className="sm:hidden">{isSharing ? "..." : "واتس"}</span>
             </button>
           </div>
         )}
