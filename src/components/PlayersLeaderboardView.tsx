@@ -23,11 +23,13 @@ interface AggregatedPlayer {
   penalty_saves: number;
   own_goal: number;
   goal_cons: number;
+  penalty_goal: number;
+  clean_sheets: number;
   mvpCount: number;
   avgRating: number;
 }
 
-type SortFilter = "goals" | "assists" | "contributions" | "saves" | "def_con" | "rating";
+type SortFilter = "goals" | "penalty_goal" | "clean_sheet" | "assists" | "contributions" | "saves" | "def_con" | "rating";
 
 const normalizeName = (name: string) =>
   (name || "")
@@ -68,6 +70,7 @@ export default function PlayersLeaderboardView({
           penalty_miss: 0,
           own_goal: 0,
           goal_cons: 0,
+          penalty_goal: 0,
         };
         const matchRating = calculatePlayerLiveRating(p);
         const existing = map.get(key);
@@ -86,6 +89,10 @@ export default function PlayersLeaderboardView({
             penalty_saves: s.penalty_saves || 0,
             own_goal: s.own_goal || 0,
             goal_cons: s.goal_cons || 0,
+            penalty_goal: s.penalty_goal || 0,
+            // شباك نظيفة: ماسك ماتش مخدش فيه ولا جون
+            clean_sheets:
+              (s.normal_saves || 0) + (s.penalty_saves || 0) > 0 && (s.goal_cons || 0) === 0 ? 1 : 0,
             mvpCount: isMvp,
             ratingSum: matchRating,
             avgRating: matchRating,
@@ -100,6 +107,10 @@ export default function PlayersLeaderboardView({
           existing.penalty_saves += s.penalty_saves || 0;
           existing.own_goal += s.own_goal || 0;
           existing.goal_cons += s.goal_cons || 0;
+          existing.penalty_goal += s.penalty_goal || 0;
+          if ((s.normal_saves || 0) + (s.penalty_saves || 0) > 0 && (s.goal_cons || 0) === 0) {
+            existing.clean_sheets += 1;
+          }
           existing.mvpCount += isMvp;
           existing.ratingSum += matchRating;
           existing.avgRating = Math.round((existing.ratingSum / existing.matches) * 10) / 10;
@@ -264,6 +275,8 @@ export default function PlayersLeaderboardView({
             {(
               [
                 { id: "goals", label: "الهدافين" },
+                { id: "penalty_goal", label: "جون من جزاء" },
+                { id: "clean_sheet", label: "شباك نظيفة" },
                 { id: "assists", label: "الأسيست" },
                 { id: "contributions", label: "المساهمات" },
                 { id: "saves", label: "التصديات" },
@@ -326,6 +339,8 @@ export default function PlayersLeaderboardView({
                   <th className="py-3.5 px-2.5 font-extrabold">مساهمات</th>
                   <th className="py-3.5 px-2.5 font-extrabold">دفاع</th>
                   <th className="py-3.5 px-2.5 font-extrabold text-violet-800">تصديات</th>
+                  <th className="py-3.5 px-2.5 font-extrabold text-emerald-800">جون جزاء</th>
+                  <th className="py-3.5 px-2.5 font-extrabold text-sky-800">شباك نظيفة</th>
                   <th className="py-3.5 px-2.5 font-extrabold text-amber-800">MVP</th>
                   <th className="py-3.5 px-3 font-extrabold">التقييم</th>
                 </tr>
@@ -353,6 +368,8 @@ export default function PlayersLeaderboardView({
                       </td>
                       <td className="py-3 px-2.5 font-mono font-bold text-slate-700">{p.def_con}</td>
                       <td className="py-3 px-2.5 font-mono font-bold text-violet-700">{p.saves}</td>
+                      <td className="py-3 px-2.5 font-mono font-black text-emerald-700">{p.penalty_goal}</td>
+                      <td className="py-3 px-2.5 font-mono font-black text-sky-700">{p.clean_sheets}</td>
                       <td className="py-3 px-2.5 font-mono font-black text-amber-700">
                         {p.mvpCount}
                       </td>

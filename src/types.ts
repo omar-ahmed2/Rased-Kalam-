@@ -7,6 +7,7 @@ export interface PlayerStats {
   penalty_miss: number;
   own_goal: number;
   goal_cons: number;
+  penalty_goal: number;
 }
 
 export interface Player {
@@ -49,6 +50,7 @@ export const initialStats = (): PlayerStats => ({
   penalty_miss: 0,
   own_goal: 0,
   goal_cons: 0,
+  penalty_goal: 0,
 });
 
 export interface TeamCoachAdvice {

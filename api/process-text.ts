@@ -718,7 +718,7 @@ export async function geminiChatCompletion({
 }
 
 const STAT_KEYS =
-  "goals, assists, def_con, normal_saves, penalty_saves, penalty_miss, own_goal, goal_cons";
+  "goals, assists, def_con, normal_saves, penalty_saves, penalty_miss, own_goal, goal_cons, penalty_goal";
 
 const EVENTS_SYSTEM_PROMPT = `أنت محلل أحداث مباريات كرة بالعامية المصرية لمشروع "راصد". حوّل الكلام المنطوق لإحصائيات للاعبين المسجلين فقط.
 
@@ -729,6 +729,7 @@ def_con: دفاع، مساهمة دفاعية، ديفينس، قطع كورة،
 normal_saves: تصدي، صد كورة، سد كورة، أنقذ، شالها
 penalty_saves: صد ضربة جزاء، صد بلنتي، شال البلنتي، تصدي لضربات الجزاء
 penalty_miss: ضيع ضربة جزاء، ضيع بلنتي، أهدر
+penalty_goal: جون من ضربة جزاء، سجل بلنتي، جون من بلنتي، حطها من الجزاء — ده جون كمان: سجّله في goals و penalty_goal مع بعض
 own_goal: هدف عكسي، جاب جون في نفسه
 goal_cons: دخل فيه جون، استقبل هدف، لبس جول
 
@@ -790,6 +791,7 @@ const STAT_AR: Record<string, string> = {
   penalty_miss: "ضيع ضربة جزاء",
   own_goal: "هدف عكسي",
   goal_cons: "استقبل جون",
+  penalty_goal: "جون من ضربة جزاء",
 };
 
 function describeEvent(player: string, stat: string, change: number): string {
