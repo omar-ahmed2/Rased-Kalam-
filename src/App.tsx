@@ -1179,7 +1179,7 @@ export default function App() {
       })
       .join("");
 
-    const statKeys = ["goals", "assists", "def_con", "normal_saves", "penalty_saves", "penalty_miss", "own_goal", "goal_cons", "penalty_goal", "clean_sheet"];
+    const statKeys = ["goals", "assists", "def_con", "normal_saves", "penalty_saves", "penalty_miss", "own_goal", "goal_cons", "penalty_goal"];
     const statHeaderCols = `
       <th style="padding: 10px 4px; border-bottom: 2px solid #E2E8F0; color: #475569; font-size: 11px; font-weight: 800; text-align: center;">الأهداف</th>
       <th style="padding: 10px 4px; border-bottom: 2px solid #E2E8F0; color: #475569; font-size: 11px; font-weight: 800; text-align: center;">أسيست</th>
@@ -1189,18 +1189,29 @@ export default function App() {
       <th style="padding: 10px 4px; border-bottom: 2px solid #E2E8F0; color: #475569; font-size: 11px; font-weight: 800; text-align: center;">إهدار</th>
       <th style="padding: 10px 4px; border-bottom: 2px solid #E2E8F0; color: #475569; font-size: 11px; font-weight: 800; text-align: center;">عكسي</th>
       <th style="padding: 10px 4px; border-bottom: 2px solid #E2E8F0; color: #475569; font-size: 11px; font-weight: 800; text-align: center;">استقبل</th>
+      <th style="padding: 10px 4px; border-bottom: 2px solid #E2E8F0; color: #475569; font-size: 11px; font-weight: 800; text-align: center;">شباك نظيفة</th>
     `;
+
+    // شباك نظيفة في التقرير: كل لاعب في فريق مخدش ولا جون.
+    const reportCleanSheet = (players: any[] | undefined) => {
+      const conceded = (players || []).reduce((m: number, x: any) => Math.max(m, x.stats?.goal_cons || 0), 0);
+      return conceded === 0 ? 1 : 0;
+    };
+    const reportCleanSheets = (players: any[] | undefined) =>
+      reportCleanSheet(players);
 
     const makeTableRows = (players: any[] | undefined, startIndex: number, accentHex: string) => {
       if (!players) return "";
       return players
         .map((p, idx) => {
+          const csVal = reportCleanSheet(players);
           const cells = statKeys
             .map((key) => {
               const val = p.stats?.[key] || 0;
               return `<td style="padding: 10px 4px; border-bottom: 1px solid #F1F5F9; font-family: monospace; font-size: 14px; text-align: center; color: ${val > 0 ? accentHex : "#94A3B8"}; font-weight: ${val > 0 ? "800" : "500"};">${val}</td>`;
             })
-            .join("");
+            .join("") +
+            `<td style="padding: 10px 4px; border-bottom: 1px solid #F1F5F9; font-family: monospace; font-size: 14px; text-align: center; color: ${csVal > 0 ? accentHex : "#94A3B8"}; font-weight: ${csVal > 0 ? "800" : "500"};">${csVal > 0 ? "✅" : "❌"}</td>`;
           return `
             <tr style="background-color: ${idx % 2 === 0 ? "#F8FAFC" : "#FFFFFF"};">
               <td style="padding: 10px 4px; border-bottom: 1px solid #F1F5F9; text-align: center; color: #64748B; font-size: 12px;">${idx + startIndex}</td>
@@ -1213,7 +1224,7 @@ export default function App() {
     };
 
     const calcTotals = (players: any[] | undefined) => {
-      const tot: any = { goals: 0, assists: 0, def_con: 0, normal_saves: 0, penalty_saves: 0, penalty_miss: 0, own_goal: 0, goal_cons: 0, penalty_goal: 0, clean_sheet: 0 };
+      const tot: any = { goals: 0, assists: 0, def_con: 0, normal_saves: 0, penalty_saves: 0, penalty_miss: 0, own_goal: 0, goal_cons: 0, penalty_goal: 0 };
       if (!players) return tot;
       players.forEach((p) => {
         statKeys.forEach((k) => {
@@ -1227,13 +1238,14 @@ export default function App() {
       return tot;
     };
 
-    const makeTotalsRow = (totals: any, accentHex: string) => {
+    const makeTotalsRow = (totals: any, accentHex: string, cleanSheets = 0) => {
       const cells = statKeys
         .map(
           (key) =>
             `<td style="padding: 10px 4px; text-align: center; font-family: monospace; font-size: 14px; font-weight: 900; color: ${accentHex};">${totals[key] || 0}</td>`
         )
-        .join("");
+        .join("") +
+        `<td style="padding: 10px 4px; text-align: center; font-family: monospace; font-size: 14px; font-weight: 900; color: ${accentHex};">${cleanSheets > 0 ? "✅" : "❌"}</td>`;
       return `
         <tr style="background-color: #F1F5F9; font-weight: 900;">
           <td style="padding: 10px 4px; text-align: center; font-family: monospace; color: ${accentHex};">∑</td>
@@ -1334,7 +1346,7 @@ export default function App() {
           </thead>
           <tbody>
             ${makeTableRows(item.playersA, 1, "#15803D")}
-            ${makeTotalsRow(calcTotals(item.playersA), "#15803D")}
+            ${makeTotalsRow(calcTotals(item.playersA), "#15803D", reportCleanSheets(item.playersA))}
           </tbody>
         </table>
       </div>
@@ -1351,7 +1363,7 @@ export default function App() {
           </thead>
           <tbody>
             ${makeTableRows(item.playersB, 8, "#1D4ED8")}
-            ${makeTotalsRow(calcTotals(item.playersB), "#1D4ED8")}
+            ${makeTotalsRow(calcTotals(item.playersB), "#1D4ED8", reportCleanSheets(item.playersB))}
           </tbody>
         </table>
       </div>
@@ -2497,7 +2509,7 @@ ${normalized.adviceB ? `**نقطة القوة:** ${normalized.adviceB.strength}\
                           teamSide="B"
                           startIndex={8}
                           collapseSignal={statsCollapseSignal}
-                        />
+                          />
                       )}
                     </div>
 
