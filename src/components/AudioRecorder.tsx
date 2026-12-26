@@ -934,7 +934,7 @@ export default function AudioRecorder({
               {players.length} لاعب × {DEMO_STAT_SAMPLES.length} إحصائية
             </span>
           </div>
-          <div className="flex gap-1.5 overflow-x-auto pb-1.5" id="demo-sample-players">
+          <div className="flex flex-wrap gap-1.5" id="demo-sample-players">
             {players.map((name) => (
               <button
                 key={name}
