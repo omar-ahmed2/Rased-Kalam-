@@ -1192,20 +1192,19 @@ export default function App() {
       <th style="padding: 10px 4px; border-bottom: 2px solid #E2E8F0; color: #475569; font-size: 11px; font-weight: 800; text-align: center;">شباك نظيفة</th>
     `;
 
-    // شباك نظيفة أوتوماتيك في التقرير: حارس فريق خلّص الماتش من غير أهداف.
-    const reportCleanSheet = (players: any[] | undefined, p: any) => {
+    // شباك نظيفة في التقرير: كل لاعب في فريق مخدش ولا جون.
+    const reportCleanSheet = (players: any[] | undefined) => {
       const conceded = (players || []).reduce((m: number, x: any) => Math.max(m, x.stats?.goal_cons || 0), 0);
-      const saves = (p?.stats?.normal_saves || 0) + (p?.stats?.penalty_saves || 0);
-      return conceded === 0 && saves > 0 ? 1 : 0;
+      return conceded === 0 ? 1 : 0;
     };
     const reportCleanSheets = (players: any[] | undefined) =>
-      (players || []).reduce((n: number, p: any) => n + reportCleanSheet(players, p), 0);
+      reportCleanSheet(players);
 
     const makeTableRows = (players: any[] | undefined, startIndex: number, accentHex: string) => {
       if (!players) return "";
       return players
         .map((p, idx) => {
-          const csVal = reportCleanSheet(players, p);
+          const csVal = reportCleanSheet(players);
           const cells = statKeys
             .map((key) => {
               const val = p.stats?.[key] || 0;
@@ -2500,7 +2499,6 @@ ${normalized.adviceB ? `**نقطة القوة:** ${normalized.adviceB.strength}\
                         teamSide="A"
                         startIndex={1}
                         collapseSignal={statsCollapseSignal}
-                        matchFinished={matchStatus === "finished"}
                       />
 
                       {matchMode === "dual" && (
@@ -2511,8 +2509,7 @@ ${normalized.adviceB ? `**نقطة القوة:** ${normalized.adviceB.strength}\
                           teamSide="B"
                           startIndex={8}
                           collapseSignal={statsCollapseSignal}
-                          matchFinished={matchStatus === "finished"}
-                        />
+                          />
                       )}
                     </div>
 
@@ -3515,7 +3512,6 @@ ${normalized.adviceB ? `**نقطة القوة:** ${normalized.adviceB.strength}\
                       teamName={teamNameA}
                       teamSide="A"
                       startIndex={1}
-                      matchFinished={matchStatus === "finished"}
                     />
                     {matchMode === "dual" && (
                       <StatsTable
@@ -3524,7 +3520,6 @@ ${normalized.adviceB ? `**نقطة القوة:** ${normalized.adviceB.strength}\
                         teamName={teamNameB}
                         teamSide="B"
                         startIndex={8}
-                        matchFinished={matchStatus === "finished"}
                       />
                     )}
                   </div>

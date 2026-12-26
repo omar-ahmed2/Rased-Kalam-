@@ -20,8 +20,6 @@ interface StatsTableProps {
   iconColor?: string;
   startIndex?: number;
   collapseSignal?: number;
-  /** The match is over: شباك نظيفة بتبان وقتها بس، وطول الماتش بتفضل صفر. */
-  matchFinished?: boolean;
 }
 
 export default function StatsTable({
@@ -31,7 +29,6 @@ export default function StatsTable({
   teamSide = "A",
   startIndex = 1,
   collapseSignal,
-  matchFinished = false,
 }: StatsTableProps) {
   const cardRef = useRef<HTMLDivElement>(null);
   const [isImageExporting, setIsImageExporting] = useState(false);
@@ -86,9 +83,9 @@ export default function StatsTable({
     penalty_goal: { ar: "جون من جزاء", abbrev: "PEN.G" },
   };
 
-  // شباك نظيفة: عمود مقروء بس، بيتحسب أوتوماتيك من الأهداف اللي دخلت على الفريق.
+  // شباك نظيفة: عمود مقروء بس، بيتحسب لحظياً من الأهداف اللي دخلت على الفريق.
   const cleanSheetMeta = { ar: "شباك نظيفة", abbrev: "CS" };
-  const cleanSheetValues = cleanSheetMap(players, matchFinished);
+  const cleanSheetValues = cleanSheetMap(players);
   const cleanSheetTotal = players.reduce((sum, p) => sum + (cleanSheetValues[p.id] || 0), 0);
   // على الشاشة والتصدير بتظهر صح/غلط، والجمع في صفحة النجوم بيفضل عدد.
   const csLabel = (v: number) => (v > 0 ? "صح" : "غلط");

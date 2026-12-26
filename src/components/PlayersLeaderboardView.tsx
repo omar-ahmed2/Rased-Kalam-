@@ -60,8 +60,7 @@ export default function PlayersLeaderboardView({
     const ingestRoster = (
       rosterA: Player[],
       rosterB: Player[],
-      mvpName?: string | null,
-      finished = true
+      mvpName?: string | null
     ) => {
       const ingestTeam = (roster: Player[]) =>
         roster.forEach((p) => {
@@ -98,7 +97,7 @@ export default function PlayersLeaderboardView({
             goal_cons: s.goal_cons || 0,
             penalty_goal: s.penalty_goal || 0,
             // شباك نظيفة أوتوماتيك: حارس فريق خلّص الماتش من غير أهداف.
-            clean_sheets: cleanSheetFor(roster, p, finished),
+            clean_sheets: cleanSheetFor(roster),
             mvpCount: isMvp,
             ratingSum: matchRating,
             avgRating: matchRating,
@@ -114,7 +113,7 @@ export default function PlayersLeaderboardView({
           existing.own_goal += s.own_goal || 0;
           existing.goal_cons += s.goal_cons || 0;
           existing.penalty_goal += s.penalty_goal || 0;
-          existing.clean_sheets += cleanSheetFor(roster, p, finished);
+          existing.clean_sheets += cleanSheetFor(roster);
           existing.mvpCount += isMvp;
           existing.ratingSum += matchRating;
           existing.avgRating = Math.round((existing.ratingSum / existing.matches) * 10) / 10;
@@ -127,12 +126,12 @@ export default function PlayersLeaderboardView({
 
     matchHistory.forEach((m) => {
       const mvpName = m.aiInsightsSummary?.overallMvpName || m.mvp?.name || null;
-      ingestRoster(m.playersA || [], m.playersB || [], mvpName, true);
+      ingestRoster(m.playersA || [], m.playersB || [], mvpName);
     });
 
-    // الماتش الجارية مش خلصت: مفيش شباك نظيفة لحد دلوقتي.
+    // الماتش الجارية بتتحسب برضه، زي ما كارت الماتش بيوريك صح/غلط دلوقتي.
     if (matchStatus === "active") {
-      ingestRoster(livePlayersA, livePlayersB, null, false);
+      ingestRoster(livePlayersA, livePlayersB, null);
     }
 
     return Array.from(map.values()).map(({ ratingSum: _rs, ...rest }) => rest);
