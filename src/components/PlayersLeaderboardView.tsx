@@ -71,6 +71,7 @@ export default function PlayersLeaderboardView({
           own_goal: 0,
           goal_cons: 0,
           penalty_goal: 0,
+          clean_sheet: 0,
         };
         const matchRating = calculatePlayerLiveRating(p);
         const existing = map.get(key);
@@ -91,8 +92,13 @@ export default function PlayersLeaderboardView({
             goal_cons: s.goal_cons || 0,
             penalty_goal: s.penalty_goal || 0,
             // شباك نظيفة: ماسك ماتش مخدش فيه ولا جون
+            // العدّاد اليدوي في جدول الماتش هو الأساس، والقاعدة القديمة للباك كات
             clean_sheets:
-              (s.normal_saves || 0) + (s.penalty_saves || 0) > 0 && (s.goal_cons || 0) === 0 ? 1 : 0,
+              (s.clean_sheet || 0) > 0
+                ? s.clean_sheet || 0
+                : (s.normal_saves || 0) + (s.penalty_saves || 0) > 0 && (s.goal_cons || 0) === 0
+                ? 1
+                : 0,
             mvpCount: isMvp,
             ratingSum: matchRating,
             avgRating: matchRating,
@@ -108,7 +114,9 @@ export default function PlayersLeaderboardView({
           existing.own_goal += s.own_goal || 0;
           existing.goal_cons += s.goal_cons || 0;
           existing.penalty_goal += s.penalty_goal || 0;
-          if ((s.normal_saves || 0) + (s.penalty_saves || 0) > 0 && (s.goal_cons || 0) === 0) {
+          if ((s.clean_sheet || 0) > 0) {
+            existing.clean_sheets += s.clean_sheet || 0;
+          } else if ((s.normal_saves || 0) + (s.penalty_saves || 0) > 0 && (s.goal_cons || 0) === 0) {
             existing.clean_sheets += 1;
           }
           existing.mvpCount += isMvp;

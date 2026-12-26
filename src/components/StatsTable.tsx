@@ -80,6 +80,7 @@ export default function StatsTable({
     own_goal: { ar: "هدف عكسي", abbrev: "OWN", isNegative: true },
     goal_cons: { ar: "استقبل", abbrev: "GA", isNegative: true },
     penalty_goal: { ar: "جون من جزاء", abbrev: "PEN.G" },
+    clean_sheet: { ar: "شباك نظيفة", abbrev: "CS" },
   };
 
   const calculateTotals = () => {
@@ -93,6 +94,7 @@ export default function StatsTable({
       own_goal: 0,
       goal_cons: 0,
       penalty_goal: 0,
+      clean_sheet: 0,
     };
 
     players.forEach((p) => {
@@ -344,6 +346,7 @@ export default function StatsTable({
       "هدف عكسي",
       "استقبل أهداف",
       "جون من ضربة جزاء",
+      "شباك نظيفة",
     ];
 
     const rows = players.map((p) => [
@@ -358,6 +361,7 @@ export default function StatsTable({
       p.stats.own_goal || 0,
       p.stats.goal_cons || 0,
       p.stats.penalty_goal || 0,
+      p.stats.clean_sheet || 0,
     ]);
 
     const teamTotals = calculateTotals();
@@ -373,6 +377,7 @@ export default function StatsTable({
       teamTotals.own_goal,
       teamTotals.goal_cons,
       teamTotals.penalty_goal,
+      teamTotals.clean_sheet,
     ];
 
     const csvContent = [headers, ...rows, totalsRow]
