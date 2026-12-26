@@ -1,7 +1,20 @@
 // راصد — shared server logic (works in the local Express dev server and in
 // Vercel serverless functions). All AI work goes through SovereignEG.
 
-// The AI chain has to finish inside this window: 3 keys x 13s + Gemini 10s = 49s.
+import {
+  AI_ATTEMPT_MS,
+  AI_BUDGET_MS,
+  AI_MAX_ATTEMPTS,
+  chatCompletion,
+  geminiChatCompletion,
+  getGeminiConfig,
+  getKeyStatus,
+  getSovereignConfig,
+  summarizeAi,
+} from "./_ai";
+
+// The whole AI chain (retry, key rotation, model fallback) is capped by
+// AI_BUDGET_MS, so this function always answers before maxDuration cuts it off.
 export const config = { maxDuration: 60 };
 
 // ---- server/textlog.ts (inlined: Vercel does not bundle relative imports) ----
@@ -456,267 +469,6 @@ export function localGenerateMatchInsightsDual(
 }
 
 
-// SovereignEG client — OpenAI-compatible chat completions.
-// Docs: https://backend.sovereigneg.com/v1/chat/completions (Bearer key).
-// The API key comes from the SOVEREIGN_API_KEY environment variable only.
-
-const DEFAULT_BASE_URL = "https://backend.sovereigneg.com/v1";
-const DEFAULT_MODEL = "deepseek-v4-flash";
-const DEFAULT_MODEL_2 = "SovereignEG/Qwen3.8-27B-FP8";
-
-export class SovereignError extends Error {
-  status: number;
-  constructor(message: string, status = 500) {
-    super(message);
-    this.name = "SovereignError";
-    this.status = status;
-  }
-}
-
-/**
- * Keys are tried in order: a key that answers 402 (no credit/allowance) or 429
- * (rate limit) goes on cooldown and the next key takes the request, so recording
- * keeps working without anyone noticing.
- */
-const KEY_COOLDOWN_MS: Record<number, number> = { 402: 10 * 60_000, 429: 60_000, 401: 30 * 60_000 };
-const keyCooldownUntil = new Map<string, number>();
-
-export function getSovereignKeys(): string[] {
-  const keys = [
-    process.env.SOVEREIGN_API_KEY,
-    process.env.SOVEREIGN_API_KEY_2,
-    process.env.SOVEREIGN_API_KEY_3,
-  ]
-    .map((k) => (k || "").trim())
-    .filter(Boolean);
-  return Array.from(new Set(keys));
-}
-
-function orderedKeys(): string[] {
-  const now = Date.now();
-  const all = getSovereignKeys();
-  const ready = all.filter((k) => (keyCooldownUntil.get(k) || 0) <= now);
-  // If every key is cooling down, still try them in order rather than failing flat.
-  return ready.length ? ready : all;
-}
-
-export function markKeyCooldown(key: string, status: number) {
-  const ms = KEY_COOLDOWN_MS[status] ?? 0;
-  if (ms > 0) keyCooldownUntil.set(key, Date.now() + ms);
-}
-
-export function getSovereignConfig() {
-  return {
-    apiKey: (process.env.SOVEREIGN_API_KEY || "").trim(),
-    baseUrl: (process.env.SOVEREIGN_BASE_URL || DEFAULT_BASE_URL).trim().replace(/\/+$/, ""),
-    model: (process.env.SOVEREIGN_MODEL || DEFAULT_MODEL).trim(),
-    // Ordered model chain: the accurate fast model first, then the one the daily
-    // allowance covers for free, then Gemini (see below).
-    modelChain: [
-      (process.env.SOVEREIGN_MODEL || DEFAULT_MODEL).trim(),
-      (process.env.SOVEREIGN_MODEL_2 || DEFAULT_MODEL_2).trim(),
-    ].filter((m, i, a) => Boolean(m) && a.indexOf(m) === i),
-  };
-}
-
-function extractContent(content: any): string {
-  if (typeof content === "string") return content;
-  if (Array.isArray(content)) {
-    return content
-      .map((part: any) => (typeof part === "string" ? part : part?.text || ""))
-      .join("")
-      .trim();
-  }
-  return "";
-}
-
-export interface ChatOptions {
-  system: string;
-  user: string;
-  temperature?: number;
-  maxTokens?: number;
-  timeoutMs?: number;
-  /** Benchmark-only override (guarded by BENCH_KEY in the handler). */
-  model?: string;
-}
-
-/** Token usage of the last chat completion (used by the benchmark endpoint). */
-export let lastChatUsage: any = null;
-
-/** One chat completion against SovereignEG. Returns the raw assistant text. */
-export async function chatCompletion({
-  system,
-  user,
-  temperature = 0.2,
-  maxTokens = 800,
-  timeoutMs = 24000,
-  model: modelOverride,
-}: ChatOptions): Promise<string> {
-  const cfg = getSovereignConfig();
-  const { baseUrl } = cfg;
-  const keys = orderedKeys();
-  const models = modelOverride ? [modelOverride] : cfg.modelChain;
-
-  if (!keys.length) {
-    throw new SovereignError("SOVEREIGN_API_KEY is not set", 401);
-  }
-
-  let lastError: any = null;
-
-  for (const model of models) {
-  for (const apiKey of keys) {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
-    try {
-      const response = await fetch(`${baseUrl}/chat/completions`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${apiKey}`,
-        },
-        body: JSON.stringify({
-          model,
-          messages: [
-            { role: "system", content: system },
-            { role: "user", content: user },
-          ],
-          temperature,
-          max_tokens: maxTokens,
-          stream: false,
-        }),
-        signal: controller.signal,
-      });
-
-      const raw = await response.text();
-
-      if (!response.ok) {
-        markKeyCooldown(apiKey, response.status);
-        const err = new SovereignError(
-          `SovereignEG HTTP ${response.status}: ${raw.slice(0, 240)}`,
-          response.status
-        );
-        lastError = err;
-        if (response.status === 401 || response.status === 402 || response.status === 429) {
-          continue;
-        }
-        break; // hard failure on this model: try the next model in the chain
-      }
-
-      let data: any;
-      try {
-        data = JSON.parse(raw);
-      } catch {
-        throw new SovereignError(`SovereignEG returned non-JSON: ${raw.slice(0, 160)}`, 502);
-      }
-
-      lastChatUsage = data?.usage || null;
-
-      const content = extractContent(data?.choices?.[0]?.message?.content);
-      if (!content) {
-        lastError = new SovereignError("SovereignEG returned an empty completion", 502);
-        continue;
-      }
-      return content;
-    } catch (err: any) {
-      if (err?.name === "AbortError") {
-        lastError = new SovereignError(`SovereignEG timed out after ${timeoutMs}ms`, 504);
-        continue;
-      }
-      lastError = err;
-      if (err instanceof SovereignError && (err.status === 401 || err.status === 402 || err.status === 429)) {
-        continue;
-      }
-      break; // hard failure on this model: try the next model in the chain
-    } finally {
-      clearTimeout(timer);
-    }
-  }
-  }
-
-  throw lastError || new SovereignError("SovereignEG unavailable", 502);
-}
-
-// ---------------------------------------------------------------------------
-// Fallback provider: Google Gemini (free tier only). Used when SovereignEG is
-// rate-limited, out of credit, failing or too slow, so understanding keeps the
-// same quality instead of dropping to the local parser.
-// ---------------------------------------------------------------------------
-
-const DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite";
-const DEFAULT_GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta";
-
-export function getGeminiConfig() {
-  return {
-    apiKey: (process.env.GEMINI_API_KEY || "").trim(),
-    model: (process.env.GEMINI_MODEL || DEFAULT_GEMINI_MODEL).trim(),
-    baseUrl: (process.env.GEMINI_BASE_URL || DEFAULT_GEMINI_BASE_URL).trim().replace(/\/+$/, ""),
-  };
-}
-
-export async function geminiChatCompletion({
-  system,
-  user,
-  temperature = 0.1,
-  maxTokens = 1200,
-  timeoutMs = 20000,
-}: ChatOptions): Promise<string> {
-  const cfg = getGeminiConfig();
-  if (!cfg.apiKey) {
-    throw new SovereignError("GEMINI_API_KEY is not configured", 503);
-  }
-
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-
-  try {
-    const res = await fetch(
-      `${cfg.baseUrl}/models/${encodeURIComponent(cfg.model)}:generateContent?key=${encodeURIComponent(cfg.apiKey)}`,
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          systemInstruction: { parts: [{ text: system }] },
-          contents: [{ role: "user", parts: [{ text: user }] }],
-          generationConfig: {
-            temperature,
-            maxOutputTokens: maxTokens,
-            responseMimeType: "application/json",
-          },
-        }),
-        signal: controller.signal,
-      }
-    );
-
-    const raw = await res.text();
-    if (!res.ok) {
-      throw new SovereignError(`Gemini ${res.status}: ${raw.slice(0, 200)}`, res.status);
-    }
-
-    let data: any;
-    try {
-      data = JSON.parse(raw);
-    } catch {
-      throw new SovereignError(`Gemini returned non-JSON: ${raw.slice(0, 160)}`, 502);
-    }
-
-    const parts = data?.candidates?.[0]?.content?.parts;
-    const content = Array.isArray(parts)
-      ? parts.map((p: any) => (typeof p?.text === "string" ? p.text : "")).join("")
-      : "";
-    if (!content.trim()) {
-      throw new SovereignError("Gemini returned an empty completion", 502);
-    }
-    return content;
-  } catch (err: any) {
-    if (err?.name === "AbortError") {
-      throw new SovereignError(`Gemini timed out after ${timeoutMs}ms`, 504);
-    }
-    throw err;
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
 const STAT_KEYS =
   "goals, assists, def_con, normal_saves, penalty_saves, penalty_miss, own_goal, goal_cons, penalty_goal";
 
@@ -831,7 +583,7 @@ function aiErrorCode(err: any): number {
 
 export function healthPayload() {
   const gemini = getGeminiConfig();
-  const { model, modelChain, baseUrl, apiKey } = getSovereignConfig();
+  const { model, secondary, modelChain, baseUrl, apiKey } = getSovereignConfig();
   return {
     status: "ok",
     ai: "sovereigneg",
@@ -839,6 +591,15 @@ export function healthPayload() {
     modelChain,
     baseUrl,
     keyConfigured: Boolean(apiKey),
+    keys: getKeyStatus(),
+    resilience: {
+      budgetMs: AI_BUDGET_MS,
+      attemptMs: AI_ATTEMPT_MS,
+      attemptsPerTarget: AI_MAX_ATTEMPTS,
+      retryWithBackoff: true,
+      keyRotation: true,
+      modelFallback: secondary,
+    },
     fallback: {
       provider: "gemini",
       model: gemini.model,
@@ -866,6 +627,8 @@ export async function handleProcessText(body: any): Promise<HandlerResult> {
   const sovereignModel = (process.env.SOVEREIGN_MODEL || "SovereignEG/Qwen3.8-27B-FP8").trim();
   const geminiModel = (process.env.GEMINI_MODEL || "gemini-3.5-flash-lite").trim();
   const build = (process.env.VERCEL_GIT_COMMIT_SHA || "dev").slice(0, 7);
+  // Which model/key actually answered, for the log and for the API response.
+  let aiInfo: any = null;
   const logRow = (json: any, answeredBy: "ai" | "gemini" | "none") => {
     logTextRequest({
       ts: new Date().toISOString(),
@@ -874,7 +637,7 @@ export async function handleProcessText(body: any): Promise<HandlerResult> {
       numbers: Array.isArray(numbers) ? numbers : null,
       roster_size: players.length,
       provider: answeredBy,
-      model: answeredBy === "gemini" ? geminiModel : sovereignModel,
+      model: answeredBy === "gemini" ? geminiModel : aiInfo?.model || sovereignModel,
       ok: Boolean(json?.success) && Array.isArray(json?.events) && json.events.length > 0,
       chain_failed: Boolean(json?.backendFailed),
       quota_exhausted: Boolean(json?.quotaExhausted),
@@ -899,16 +662,38 @@ export async function handleProcessText(body: any): Promise<HandlerResult> {
 
   let raw = "";
   let provider: "ai" | "gemini" = "ai";
+  // One deadline for the whole chain: SovereignEG (both models, every key,
+  // with one retry each) and then Gemini, so the request always comes back.
+  const deadline = Date.now() + AI_BUDGET_MS;
 
   try {
-    raw = await chatCompletion({ ...prompt, timeoutMs: 13000, model: benchModel || undefined });
+    const ai = await chatCompletion({
+      ...prompt,
+      budgetMs: AI_BUDGET_MS,
+      attemptMs: AI_ATTEMPT_MS,
+      models: benchModel ? [benchModel] : undefined,
+    });
+    raw = ai.text;
+    aiInfo = summarizeAi(ai);
+    if (ai.degraded) {
+      console.warn(`[/api/process-text] answered by fallback model ${ai.model} on key ${ai.key}`);
+    }
   } catch (err: any) {
-    console.warn("[/api/process-text] SovereignEG unavailable, trying Gemini:", err?.message);
+    const chainInfo = summarizeAi(null, err);
+    console.warn("[/api/process-text] SovereignEG chain failed, trying Gemini:", err?.message);
     try {
-      raw = await geminiChatCompletion({ ...prompt, timeoutMs: 10000 });
+      const geminiBudget = Math.min(12000, Math.max(4000, deadline - Date.now()));
+      const g = await geminiChatCompletion({ ...prompt, budgetMs: geminiBudget });
+      raw = g.text;
       provider = "gemini";
+      aiInfo = { ...chainInfo, provider: "gemini", model: g.model };
     } catch (err2: any) {
-      const quota = [err, err2].some((e: any) => e?.status === 402 || e?.status === 429);
+      const chainFailures: any[] = Array.isArray(err?.attempts) ? err.attempts : [];
+      const quota =
+        chainFailures.some((a) => a.status === 402 || a.status === 429) ||
+        err2?.status === 402 ||
+        err2?.status === 429;
+      const failureInfo = { ...chainInfo, gemini: String(err2?.message || err2).slice(0, 200) };
       if (quota) {
         const quotaJson = {
           transcription: cleanText,
@@ -917,6 +702,7 @@ export async function handleProcessText(body: any): Promise<HandlerResult> {
           events: [],
           quotaExhausted: true,
           source: "none",
+          ai: failureInfo,
         };
         logRow(quotaJson, "none");
         return { status: 200, json: quotaJson };
@@ -931,6 +717,7 @@ export async function handleProcessText(body: any): Promise<HandlerResult> {
         events: [],
         backendFailed: true,
         source: "none",
+        ai: failureInfo,
       };
       logRow(failedJson, "none");
       return { status: 200, json: failedJson };
@@ -952,10 +739,11 @@ export async function handleProcessText(body: any): Promise<HandlerResult> {
   // There is no local parser behind it: an unrecorded sentence beats a guessed one.
   if (!hasEvents && !parsed.success && provider === "ai") {
     try {
-      const raw2 = await geminiChatCompletion({ ...prompt, timeoutMs: 10000 });
-      const parsed2 = normalizeEventsJson(cleanAndParseJson(raw2), finalTranscript);
+      const geminiBudget = Math.min(10000, Math.max(4000, deadline - Date.now()));
+      const g = await geminiChatCompletion({ ...prompt, budgetMs: geminiBudget });
+      const parsed2 = normalizeEventsJson(cleanAndParseJson(g.text), finalTranscript);
       if (parsed2.events.length > 0) {
-        const geminiJson = { ...parsed2, source: "gemini" };
+        const geminiJson = { ...parsed2, source: "gemini", ai: { ...(aiInfo || {}), provider: "gemini", model: g.model } };
         logRow(geminiJson, "gemini");
         return { status: 200, json: geminiJson };
       }
@@ -968,7 +756,8 @@ export async function handleProcessText(body: any): Promise<HandlerResult> {
     ...parsed,
     transcription: finalTranscript,
     source: provider,
-    ...(benchModel ? { bench: { model: benchModel, usage: lastChatUsage, raw: String(raw || "").slice(0, 700) } } : {}),
+    ...(aiInfo ? { ai: aiInfo } : {}),
+    ...(benchModel ? { bench: { model: benchModel, usage: aiInfo?.usage || null, raw: String(raw || "").slice(0, 700) } } : {}),
   };
   logRow(finalJson, provider);
   return { status: 200, json: finalJson };
@@ -1007,23 +796,43 @@ ${formattedEvents || "لا توجد أحداث مسجلة"}
 اكتب التحليل بناءً على هذه الأرقام فقط.`;
 
     let raw = "";
+    let insightsAi: any = null;
+    // Insights are one call per match, so they get a tighter clock than the
+    // recording path: fail fast, switch model, then Gemini, inside the
+    // 25s the app waits before falling back to its own local report.
+    const insightsDeadline = Date.now() + 20000;
+    // Insights stay on the model this route already used (Qwen, covered by the
+    // daily allowance), with deepseek as the second model in the chain.
+    const cfg = getSovereignConfig();
+    const insightsModels = [cfg.secondary, cfg.model].filter(
+      (m, i, a) => Boolean(m) && a.indexOf(m) === i
+    );
     try {
-      raw = await chatCompletion({
+      const ai = await chatCompletion({
         system: INSIGHTS_SYSTEM_PROMPT,
         user,
         temperature: 0.7,
         maxTokens: 1200,
-        timeoutMs: 26000,
+        budgetMs: 20000,
+        attemptMs: 8000,
+        maxAttempts: 1,
+        models: insightsModels,
       });
+      raw = ai.text;
+      insightsAi = summarizeAi(ai);
     } catch (err: any) {
-      console.warn("[/api/generate-insights] SovereignEG unavailable, trying Gemini:", err?.message);
-      raw = await geminiChatCompletion({
+      const chainInfo = summarizeAi(null, err);
+      console.warn("[/api/generate-insights] SovereignEG chain failed, trying Gemini:", err?.message);
+      const g = await geminiChatCompletion({
         system: INSIGHTS_SYSTEM_PROMPT,
         user,
         temperature: 0.7,
         maxTokens: 1200,
-        timeoutMs: 20000,
+        budgetMs: Math.min(10000, Math.max(4000, insightsDeadline - Date.now())),
+        maxAttempts: 1,
       });
+      raw = g.text;
+      insightsAi = { ...chainInfo, provider: "gemini", model: g.model };
     }
 
     const parsed = cleanAndParseJson(raw);
@@ -1034,6 +843,7 @@ ${formattedEvents || "لا توجد أحداث مسجلة"}
       status: 200,
       json: {
         ...parsed,
+        ...(insightsAi ? { ai: insightsAi } : {}),
         matchSummary: scrub(parsed.matchSummary),
         grillRoast: Array.isArray(parsed.grillRoast)
           ? parsed.grillRoast.map(scrub).filter(Boolean)

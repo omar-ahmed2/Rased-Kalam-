@@ -68,6 +68,11 @@ const DEMO_STAT_SAMPLES: Array<{ key: string; build: (name: string) => string }>
   { key: "goal_cons", build: (n) => `${n} استقبل هدف` },
 ];
 
+// The AI can be down for a moment (provider blip, redeploy): a failed sentence
+// retries itself this many times, this far apart, before it waits for the player.
+const MAX_TRANSIENT_RETRIES = 3;
+const TRANSIENT_RETRY_MS = 20_000;
+
 export default function AudioRecorder({
   players,
   numbers,
@@ -99,6 +104,8 @@ export default function AudioRecorder({
     events?: Array<{ player: string; stat: string; change: number }>;
     note?: string;
     source?: string;
+    /** Automatic retries already spent on a server-side failure. */
+    retries?: number;
   }
   const [captureLog, setCaptureLog] = useState<CaptureItem[]>(() => {
     try {
@@ -598,8 +605,9 @@ export default function AudioRecorder({
 
     let backendFailed = false;
     try {
-      // The server caps the whole AI chain at 49s (3 keys x 13s + Gemini 10s), so the
-      // client waits 60s: it must never give up before the server can answer.
+      // The server caps the whole AI chain (retry, key rotation, model fallback,
+      // then Gemini) at about 25s, so the client waits 60s: it must never give up
+      // before the server can answer.
       const response = await fetchWithTimeout(
         "/api/process-text",
         {
@@ -626,6 +634,25 @@ export default function AudioRecorder({
   // Every spoken or typed sentence goes into the queue and is analysed one by one.
   // Daily AI allowance ran out: keep the sentences queued and try again later
   // instead of failing silently or recording anything wrong.
+  // Every model and the Gemini fallback are down: the sentence retries itself a
+  // few times instead of waiting for the player to tap "إعادة تحليل".
+  const [transientRetryAt, setTransientRetryAt] = useState<number | null>(null);
+  useEffect(() => {
+    if (!transientRetryAt) return;
+    const wait = Math.max(1000, transientRetryAt - Date.now());
+    const timer = setTimeout(() => {
+      setCaptureLog((prev) =>
+        prev.map((i) =>
+          i.status === "error" && (i.note || "").includes("مش متاح")
+            ? { ...i, status: "pending", note: undefined, events: undefined }
+            : i
+        )
+      );
+      setTransientRetryAt(null);
+    }, wait);
+    return () => clearTimeout(timer);
+  }, [transientRetryAt]);
+
   const [autoRetryAt, setAutoRetryAt] = useState<number | null>(null);
   useEffect(() => {
     if (!autoRetryAt) return;
@@ -701,6 +728,11 @@ export default function AudioRecorder({
         );
       } else if (result) {
         processAiResult(result);
+        // A server-side failure is retried by the app itself a few times; after
+        // that the sentence waits for the player with a plain retry button.
+        const transientFail = Boolean(result.backendFailed) || result.source === "local";
+        const transientRetries = (next.retries ?? 0) + (transientFail ? 1 : 0);
+        const retryExhausted = transientRetries >= MAX_TRANSIENT_RETRIES;
         setCaptureLog((prev) =>
           prev.map((i) =>
             i.id === next.id
@@ -710,15 +742,21 @@ export default function AudioRecorder({
                     result.quotaExhausted || result.backendFailed || result.source === "local"
                       ? "error"
                       : "unknown",
+                  retries: transientFail ? transientRetries : next.retries,
                   note: result.quotaExhausted
                     ? "البدل اليومي للتحليل خلص — الكيو مستني وهيحاول تلقائيًا بعد شوية"
-                    : result.backendFailed || result.source === "local"
-                    ? "الـAI مش متاح أو اتأخر — اضغط إعادة"
+                    : transientFail
+                    ? retryExhausted
+                      ? "الـAI مش متاح دلوقتي — اضغط إعادة تحليل"
+                      : "الـAI مش متاح دلوقتي — بيحاول تلقائيًا"
                     : result.unmatchedName || "مش مفهوم",
                 }
               : i
           )
         );
+        if (transientFail && !retryExhausted) {
+          setTransientRetryAt(Date.now() + TRANSIENT_RETRY_MS);
+        }
       } else {
         setCaptureLog((prev) =>
           prev.map((i) => (i.id === next.id ? { ...i, status: "error", note: "فشل التحليل" } : i))
