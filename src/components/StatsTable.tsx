@@ -90,6 +90,8 @@ export default function StatsTable({
   const cleanSheetMeta = { ar: "شباك نظيفة", abbrev: "CS" };
   const cleanSheetValues = cleanSheetMap(players, matchFinished);
   const cleanSheetTotal = players.reduce((sum, p) => sum + (cleanSheetValues[p.id] || 0), 0);
+  // على الشاشة والتصدير بتظهر صح/غلط، والجمع في صفحة النجوم بيفضل عدد.
+  const csLabel = (v: number) => (v > 0 ? "صح" : "غلط");
   const valueOf = (player: Player, key: keyof PlayerStats | "clean_sheet") =>
     key === "clean_sheet" ? cleanSheetValues[player.id] || 0 : player.stats?.[key] || 0;
   const metaOf = (key: keyof PlayerStats | "clean_sheet"): { ar: string; abbrev: string; isNegative?: boolean } =>
@@ -173,11 +175,12 @@ export default function StatsTable({
               const val = valueOf(player, statKey);
               const isNeg = metaOf(statKey).isNegative;
               const activeColColor = isNeg ? "#B91C1C" : accentHex;
+              const shown = statKey === "clean_sheet" ? csLabel(val) : val;
               return `
                 <td style="padding: 12px 6px; border-bottom: 1px solid #F1F5F9; text-align: center; font-family: 'JetBrains Mono', monospace; font-size: 14px; color: ${
                   val > 0 ? activeColColor : "#94A3B8"
                 }; font-weight: ${val > 0 ? "800" : "500"};">
-                  ${val}
+                  ${shown}
                 </td>
               `;
             })
@@ -215,7 +218,7 @@ export default function StatsTable({
           const tVal = statKey === "clean_sheet" ? cleanSheetTotal : totals[statKey] || 0;
           return `
             <td style="padding: 14px 6px; text-align: center; font-family: 'JetBrains Mono', monospace; font-size: 15px; color: #FFFFFF; font-weight: 900; background-color: #0F172A;">
-              ${tVal}
+              ${statKey === "clean_sheet" ? csLabel(tVal) : tVal}
             </td>
           `;
         })
@@ -372,7 +375,7 @@ export default function StatsTable({
       p.stats.own_goal || 0,
       p.stats.goal_cons || 0,
       p.stats.penalty_goal || 0,
-      cleanSheetValues[p.id] || 0,
+      csLabel(cleanSheetValues[p.id] || 0),
     ]);
 
     const teamTotals = calculateTotals();
@@ -388,7 +391,7 @@ export default function StatsTable({
       teamTotals.own_goal,
       teamTotals.goal_cons,
       teamTotals.penalty_goal,
-      cleanSheetTotal,
+      csLabel(cleanSheetTotal),
     ];
 
     const csvContent = [headers, ...rows, totalsRow]
@@ -625,11 +628,11 @@ export default function StatsTable({
                             </div>
                             <div className="flex items-center justify-center h-7">
                               <span
-                                className={`w-5 text-center font-mono font-black text-sm ${
+                                className={`text-center font-black text-[11px] ${
                                   csVal > 0 ? accentTextClass : "text-slate-400"
                                 }`}
                               >
-                                {csVal}
+                                {csLabel(csVal)}
                               </span>
                             </div>
                           </div>
@@ -783,11 +786,11 @@ export default function StatsTable({
                         >
                           <div className="flex items-center justify-center h-7">
                             <span
-                              className={`w-5 text-center font-mono font-black text-xs ${
+                              className={`text-center font-black text-[11px] ${
                                 csVal > 0 ? accentTextClass : "text-slate-400"
                               }`}
                             >
-                              {csVal}
+                              {csLabel(csVal)}
                             </span>
                           </div>
                         </td>
@@ -834,7 +837,7 @@ export default function StatsTable({
                       : "text-slate-400"
                   }`}
                 >
-                  {cleanSheetTotal}
+                  {csLabel(cleanSheetTotal)}
                 </td>
               </tr>
             </tbody>

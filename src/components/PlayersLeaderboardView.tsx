@@ -348,7 +348,7 @@ export default function PlayersLeaderboardView({
                   <th className="py-3.5 px-2.5 font-extrabold">دفاع</th>
                   <th className="py-3.5 px-2.5 font-extrabold text-violet-800">تصديات</th>
                   <th className="py-3.5 px-2.5 font-extrabold text-emerald-800">جون جزاء</th>
-                  <th className="py-3.5 px-2.5 font-extrabold text-sky-800">شباك نظيفة</th>
+                  <th className="py-3.5 px-2.5 font-extrabold text-sky-800">شباك نظيفة (عدد)</th>
                   <th className="py-3.5 px-2.5 font-extrabold text-amber-800">MVP</th>
                   <th className="py-3.5 px-3 font-extrabold">التقييم</th>
                 </tr>
