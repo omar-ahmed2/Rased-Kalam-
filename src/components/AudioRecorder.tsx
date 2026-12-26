@@ -11,7 +11,6 @@ import {
   X,
   Zap,
 } from "lucide-react";
-import { localTextParser } from "../utils/localProcessor";
 import { playMicToggle } from "../utils/soundEffects";
 
 interface AudioRecorderProps {
@@ -532,41 +531,36 @@ export default function AudioRecorder({
     }
   };
 
-  // Ask the AI (or the local parser when offline / on failure) for one sentence.
+  // Ask the AI for one sentence. Only the model may produce a recorded event:
+  // there is no local parser anywhere behind this call.
   const requestAi = async (textVal: string): Promise<any | null> => {
     const cleaned = textVal.trim();
     if (!cleaned) return null;
 
     let backendFailed = false;
-    if (isOnline) {
-      try {
-        // The AI can take 20s+ on a slow turn, and the queue runs one sentence at a
-        // time: cutting the request at 20s made healthy sentences fall through to the
-        // local parser and show up as "مش مفهوم" even though the player existed.
-        const response = await fetchWithTimeout(
-          "/api/process-text",
-          {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ text: cleaned, players, numbers }),
-          },
-          60000
-        );
-        if (response.ok) {
-          const result = await response.json();
-          return { ...result, transcription: result.transcription || cleaned };
-        }
-        backendFailed = true;
-      } catch {
-        backendFailed = true;
+    try {
+      // The server caps the whole AI chain at 49s (3 keys x 13s + Gemini 10s), so the
+      // client waits 60s: it must never give up before the server can answer.
+      const response = await fetchWithTimeout(
+        "/api/process-text",
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ text: cleaned, players, numbers }),
+        },
+        60000
+      );
+      if (response.ok) {
+        const result = await response.json();
+        return { ...result, transcription: result.transcription || cleaned };
       }
-    } else {
-      onQueueOfflineEvent("text", { text: cleaned });
-      return localTextParser(cleaned, players, numbers);
+      backendFailed = true;
+    } catch {
+      backendFailed = true;
     }
 
-    // The server could not answer: never guess a stat locally while online, or a
-    // wrong event lands in the table. Report it so the user can retry the sentence.
+    // The server could not answer: never guess a stat locally, or a wrong event
+    // lands in the table. Report it so the user can retry the sentence.
     return { success: false, events: [], transcription: cleaned, backendFailed };
   };
 
@@ -589,6 +583,12 @@ export default function AudioRecorder({
   const submitTextToAi = async (textVal: string) => {
     const cleaned = textVal.trim();
     if (!cleaned) return;
+    // Offline: the sentence goes to the pending queue and is analysed by the AI when
+    // the connection is back. Nothing is parsed or recorded on the device.
+    if (!isOnline) {
+      onQueueOfflineEvent("text", { text: cleaned });
+      return;
+    }
     const clock = new Date().toLocaleTimeString("ar-EG", { hour: "2-digit", minute: "2-digit" });
     setCaptureLog((prev) => [
       ...prev,
@@ -620,7 +620,9 @@ export default function AudioRecorder({
       }
 
       const events = Array.isArray(result?.events) ? result.events : [];
-      if (result && result.success && events.length > 0) {
+      // Defence in depth: a row is only written when a model produced it.
+      const fromAi = result?.source === "ai" || result?.source === "gemini";
+      if (result && result.success && events.length > 0 && fromAi) {
         processAiResult(result);
         setCaptureLog((prev) =>
           prev.map((i) =>

@@ -55,7 +55,6 @@ import MatchHistoryView from "./components/MatchHistoryView";
 import StatsTable from "./components/StatsTable";
 import { PWAInstallButton } from "./components/PWAInstallButton";
 import {
-  localTextParser,
   localGenerateMatchInsightsDual,
   stripMarkdownStars,
 } from "./utils/localProcessor";
@@ -478,7 +477,7 @@ export default function App() {
           try {
             if (isOnline) {
               const controller = new AbortController();
-              const tid = setTimeout(() => controller.abort(), 20000);
+              const tid = setTimeout(() => controller.abort(), 60000);
               const response = await fetch("/api/process-text", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
@@ -495,14 +494,12 @@ export default function App() {
               }
             }
           } catch (e) {
-            console.warn("Synced text backend fallback:", e);
+            console.warn("Synced text backend call failed:", e);
           }
           if (!backendSuccess) {
-            result = localTextParser(
-              item.textData,
-              currentPlayers.map((p) => p.name),
-              [...playersA.map((_, i) => i + 1), ...playersB.map((_, i) => 8 + i)]
-            );
+            // Pure AI: no local parser. The sentence stays in the queue and is retried
+            // when the AI can answer, instead of recording a guessed event.
+            throw new Error("تعذر الوصول للتحليل — الحدث لسه في القائمة وهيترفع لما الاتصال يرجع");
           }
         } else if (item.type === "audio" && item.audioBase64) {
           // Voice is transcribed on the device now (Web Speech API), so queued

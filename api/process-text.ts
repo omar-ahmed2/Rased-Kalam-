@@ -1,6 +1,9 @@
 // راصد — shared server logic (works in the local Express dev server and in
 // Vercel serverless functions). All AI work goes through SovereignEG.
 
+// The AI chain has to finish inside this window: 3 keys x 13s + Gemini 10s = 49s.
+export const config = { maxDuration: 60 };
+
 // Pure parsing / fallback helpers for راصد (no external AI calls).
 // Extracted from the original server.ts so both the dev server and the
 // Vercel serverless functions can share them.
@@ -800,11 +803,11 @@ export async function handleProcessText(body: any): Promise<HandlerResult> {
   let provider: "ai" | "gemini" = "ai";
 
   try {
-    raw = await chatCompletion({ ...prompt, timeoutMs: 24000, model: benchModel || undefined });
+    raw = await chatCompletion({ ...prompt, timeoutMs: 13000, model: benchModel || undefined });
   } catch (err: any) {
     console.warn("[/api/process-text] SovereignEG unavailable, trying Gemini:", err?.message);
     try {
-      raw = await geminiChatCompletion({ ...prompt, timeoutMs: 15000 });
+      raw = await geminiChatCompletion({ ...prompt, timeoutMs: 10000 });
       provider = "gemini";
     } catch (err2: any) {
       const quota = [err, err2].some((e: any) => e?.status === 402 || e?.status === 429);
@@ -821,9 +824,20 @@ export async function handleProcessText(body: any): Promise<HandlerResult> {
           },
         };
       }
-      console.warn("[/api/process-text] Gemini unavailable too, using local parser:", err2?.message);
-      const localResult = localTextBackupParser(analysisText, players, numbers);
-      return { status: 200, json: { ...localResult, source: "local" } };
+      // Pure AI: if neither provider answered, nothing is recorded. The sentence stays
+      // unrecorded and the app shows the retry state, exactly like the quota case.
+      console.warn("[/api/process-text] both AI providers failed:", err2?.message);
+      return {
+        status: 200,
+        json: {
+          transcription: cleanText,
+          success: false,
+          unmatchedName: "",
+          events: [],
+          backendFailed: true,
+          source: "none",
+        },
+      };
     }
   }
 
@@ -838,11 +852,11 @@ export async function handleProcessText(body: any): Promise<HandlerResult> {
 
   const hasEvents = parsed.events.length > 0;
 
-  // The primary provider understood nothing: give the second provider a chance
-  // before dropping to the local parser.
+  // The primary provider understood nothing: give the second provider one more chance.
+  // There is no local parser behind it: an unrecorded sentence beats a guessed one.
   if (!hasEvents && !parsed.success && provider === "ai") {
     try {
-      const raw2 = await geminiChatCompletion({ ...prompt, timeoutMs: 15000 });
+      const raw2 = await geminiChatCompletion({ ...prompt, timeoutMs: 10000 });
       const parsed2 = normalizeEventsJson(cleanAndParseJson(raw2), finalTranscript);
       if (parsed2.events.length > 0) {
         return {
@@ -852,11 +866,6 @@ export async function handleProcessText(body: any): Promise<HandlerResult> {
       }
     } catch {
       // fall through to the local parser
-    }
-
-    const localCheck = localTextBackupParser(normalizeSpokenText(finalTranscript), players, numbers);
-    if (localCheck.success && localCheck.events.length > 0) {
-      return { status: 200, json: { ...localCheck, transcription: finalTranscript, source: "ai+local" } };
     }
   }
 
