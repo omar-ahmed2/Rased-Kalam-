@@ -728,7 +728,7 @@ export default function App() {
         team: teamSide,
       });
 
-      if (statKey === "goals") {
+      if (statKey === "goals" || statKey === "penalty_goal") {
         if (teamSide === "A") concededForB += changeVal;
         else concededForA += changeVal;
       } else if (statKey === "own_goal") {
@@ -815,6 +815,10 @@ export default function App() {
         const nextStats = { ...p.stats };
         if (p.id === playerId) {
           nextStats[stat] = newVal;
+          // جون من ضربة جزاء هو جون واحد: بيتحسب في عمود الجزاء وفي الأهداف كمان، مرة واحدة.
+          if (stat === "penalty_goal" && actualDelta !== 0) {
+            nextStats.goals = Math.max(0, (nextStats.goals || 0) + actualDelta);
+          }
         }
         if (stat === "own_goal" && actualDelta !== 0) {
           nextStats.goal_cons = Math.max(0, (nextStats.goal_cons || 0) + actualDelta);
@@ -825,7 +829,7 @@ export default function App() {
       });
 
     const updateOppositeRoster = (prev: Player[]) => {
-      if (stat !== "goals" || actualDelta === 0) return prev;
+      if ((stat !== "goals" && stat !== "penalty_goal") || actualDelta === 0) return prev;
       return prev.map((p) => ({
         ...p,
         stats: {
@@ -837,12 +841,12 @@ export default function App() {
 
     if (inA) {
       setPlayersA(updateOwnRoster);
-      if (stat === "goals" && actualDelta !== 0) {
+      if ((stat === "goals" || stat === "penalty_goal") && actualDelta !== 0) {
         setPlayersB(updateOppositeRoster);
       }
     } else {
       setPlayersB(updateOwnRoster);
-      if (stat === "goals" && actualDelta !== 0) {
+      if ((stat === "goals" || stat === "penalty_goal") && actualDelta !== 0) {
         setPlayersA(updateOppositeRoster);
       }
     }
@@ -1175,7 +1179,7 @@ export default function App() {
       })
       .join("");
 
-    const statKeys = ["goals", "assists", "def_con", "normal_saves", "penalty_saves", "penalty_miss", "own_goal", "goal_cons"];
+    const statKeys = ["goals", "assists", "def_con", "normal_saves", "penalty_saves", "penalty_miss", "own_goal", "goal_cons", "penalty_goal", "clean_sheet"];
     const statHeaderCols = `
       <th style="padding: 10px 4px; border-bottom: 2px solid #E2E8F0; color: #475569; font-size: 11px; font-weight: 800; text-align: center;">الأهداف</th>
       <th style="padding: 10px 4px; border-bottom: 2px solid #E2E8F0; color: #475569; font-size: 11px; font-weight: 800; text-align: center;">أسيست</th>
@@ -1209,7 +1213,7 @@ export default function App() {
     };
 
     const calcTotals = (players: any[] | undefined) => {
-      const tot: any = { goals: 0, assists: 0, def_con: 0, normal_saves: 0, penalty_saves: 0, penalty_miss: 0, own_goal: 0, goal_cons: 0 };
+      const tot: any = { goals: 0, assists: 0, def_con: 0, normal_saves: 0, penalty_saves: 0, penalty_miss: 0, own_goal: 0, goal_cons: 0, penalty_goal: 0, clean_sheet: 0 };
       if (!players) return tot;
       players.forEach((p) => {
         statKeys.forEach((k) => {

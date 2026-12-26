@@ -63,6 +63,7 @@ const DEMO_STAT_SAMPLES: Array<{ key: string; build: (name: string) => string }>
   { key: "normal_saves", build: (n) => `${n} صد كورة` },
   { key: "penalty_saves", build: (n) => `${n} صد ضربة جزاء` },
   { key: "penalty_miss", build: (n) => `${n} ضيع ضربة جزاء` },
+  { key: "penalty_goal", build: (n) => `${n} جاب جون من ضربة جزاء` },
   { key: "own_goal", build: (n) => `${n} جاب هدف عكسي` },
   { key: "goal_cons", build: (n) => `${n} استقبل هدف` },
 ];
@@ -1053,6 +1054,7 @@ export default function AudioRecorder({
                 penalty_miss: "جزاء ضائع",
                 own_goal: "هدف عكسي",
                 goal_cons: "استقبل",
+                penalty_goal: "جون من جزاء",
               };
               return (
                 <div key={item.id} className="rounded-xl border border-slate-200 bg-[#F8FAFC] p-2">
