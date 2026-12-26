@@ -169,6 +169,9 @@ export default function AudioRecorder({
   const interimRef = useRef<string>("");
   const speechTranscriptRef = useRef<string>("");
   const speechSubmitDoneRef = useRef<boolean>(false);
+  // One utterance may only reach the AI once, whichever flush path fires first.
+  const utteranceSeqRef = useRef<number>(0);
+  const submittedSeqRef = useRef<number>(-1);
   const stopFlushTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
@@ -371,6 +374,15 @@ export default function AudioRecorder({
     }
   };
 
+  // A spoken sentence is submitted once: the pause-flush and the stop-flush can both
+  // fire for the same words, and a second submit counts the stat a second time.
+  const submitUtteranceOnce = (text: string) => {
+    const seq = utteranceSeqRef.current;
+    if (seq !== 0 && submittedSeqRef.current === seq) return;
+    submittedSeqRef.current = seq;
+    submitTextToAi(text);
+  };
+
   // One spoken sentence -> one log entry, as soon as the speaker pauses.
   const flushUtterance = () => {
     if (autoFlushTimerRef.current) {
@@ -382,7 +394,7 @@ export default function AudioRecorder({
     interimRef.current = "";
     speechTranscriptRef.current = "";
     setLiveTranscript("");
-    if (text) submitTextToAi(text);
+    if (text) submitUtteranceOnce(text);
   };
 
   const flushCapturedSpeech = () => {
@@ -392,11 +404,21 @@ export default function AudioRecorder({
       clearTimeout(stopFlushTimerRef.current);
       stopFlushTimerRef.current = null;
     }
+    // Stopping mid-sentence used to leave the auto-flush timer armed with the same
+    // text, so the sentence went to the AI twice and the stat was counted twice.
+    // Cancel it and clear what it would have read.
+    if (autoFlushTimerRef.current) {
+      clearTimeout(autoFlushTimerRef.current);
+      autoFlushTimerRef.current = null;
+    }
 
     const captured = speechTranscriptRef.current.trim();
+    accumulatedFinalRef.current = "";
+    interimRef.current = "";
+    speechTranscriptRef.current = "";
     setLiveTranscript("");
     if (captured) {
-      submitTextToAi(captured);
+      submitUtteranceOnce(captured);
     } else {
       setLastStatus("warning");
       setError("لم يتم التقاط كلام واضح. تحدّث بالقرب من الميكروفون أو اكتب الحدث في المربع بالأسفل.");
@@ -426,10 +448,16 @@ export default function AudioRecorder({
     } catch {}
     setError(null);
     setIsEditingLast(false);
+    if (autoFlushTimerRef.current) {
+      clearTimeout(autoFlushTimerRef.current);
+      autoFlushTimerRef.current = null;
+    }
     accumulatedFinalRef.current = "";
     interimRef.current = "";
     speechTranscriptRef.current = "";
     speechSubmitDoneRef.current = false;
+    utteranceSeqRef.current = 0;
+    submittedSeqRef.current = -1;
     setLiveTranscript("");
 
     const SpeechRecognitionClass =
@@ -460,6 +488,7 @@ export default function AudioRecorder({
           }
         }
         interimRef.current = currentInterim.trim();
+        utteranceSeqRef.current += 1;
         const combined = `${accumulatedFinalRef.current} ${interimRef.current}`.trim();
         speechTranscriptRef.current = combined;
         setLiveTranscript(combined);
