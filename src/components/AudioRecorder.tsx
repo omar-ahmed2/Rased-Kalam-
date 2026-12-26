@@ -716,6 +716,17 @@ export default function AudioRecorder({
     await submitTextToAi(textVal);
   };
 
+  // One click on an example sends it straight away, so several can be fired back to back.
+  const sendSamplePhrase = (phrase: string) => {
+    const textVal = phrase.trim();
+    if (!textVal) return;
+    try {
+      onRecordingStart?.();
+    } catch {}
+    setManualText("");
+    void submitTextToAi(textVal);
+  };
+
   const handleSaveEditedTranscript = async () => {
     if (!editedTranscript.trim()) return;
     const nextText = editedTranscript.trim();
@@ -957,7 +968,7 @@ export default function AudioRecorder({
                 <button
                   key={sample.key}
                   type="button"
-                  onClick={() => setManualText(phrase)}
+                  onClick={() => sendSamplePhrase(phrase)}
                   className="px-2.5 py-1 rounded-lg bg-white hover:bg-[#DCFCE7] hover:text-[#052E16] border border-slate-200 text-[11px] font-bold text-slate-700 transition-colors cursor-pointer"
                 >
                   {phrase}
@@ -973,7 +984,7 @@ export default function AudioRecorder({
             <button
               key={phrase}
               type="button"
-              onClick={() => setManualText(phrase)}
+              onClick={() => sendSamplePhrase(phrase)}
               className="px-2.5 py-1 rounded-lg bg-[#F3F4F8] hover:bg-[#DCFCE7] hover:text-[#052E16] border border-slate-200 transition-colors cursor-pointer"
             >
               {phrase}
