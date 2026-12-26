@@ -243,6 +243,16 @@ export default function App() {
     return Array.isArray(b) ? b : [];
   });
 
+  // True while the lineup on the pitch is exactly the ready-made demo lineup.
+  // Only then does the recorder show the full player-by-player sample list;
+  // a real lineup keeps the plain three hints.
+  const demoLineupActive = (() => {
+    const names = [...playersA, ...playersB].map((p) => p.name);
+    if (names.length === 0) return false;
+    const allowed = new Set<string>([...INITIAL_DEMO_PLAYERS_A, ...INITIAL_DEMO_PLAYERS_B]);
+    return names.every((name) => allowed.has(name));
+  })();
+
   const [currentTab, setCurrentTab] = useState<"match" | "leaders" | "squads" | "history">("match");
 
   const [newPlayerNameA, setNewPlayerNameA] = useState("");
@@ -2463,6 +2473,7 @@ ${normalized.adviceB ? `**نقطة القوة:** ${normalized.adviceB.strength}\
                         onRecordingStart={() => setStatsCollapseSignal((n) => n + 1)}
                         onUndoEvents={handleUndoCaptureEvents}
                         resetSignal={captureLogResetSignal}
+                        demoSamples={demoLineupActive}
                       />
 
                       <StatsTable

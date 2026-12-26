@@ -40,6 +40,8 @@ interface AudioRecorderProps {
   onUndoEvents?: (events: Array<{ player: string; stat: string; change: number }>) => void;
   /** Changes on every new match: the capture log starts empty for each match. */
   resetSignal?: number;
+  /** Demo lineup loaded: show a sample for every player and every stat. */
+  demoSamples?: boolean;
 }
 
 const WAVE_BAR_DELAYS = [
@@ -53,6 +55,18 @@ const QUICK_SAMPLE_PHRASES = [
   "بونو صد كورة",
 ];
 
+/** One sample sentence per stat key, built from the player's own name. */
+const DEMO_STAT_SAMPLES: Array<{ key: string; build: (name: string) => string }> = [
+  { key: "goals", build: (n) => `${n} جاب جون` },
+  { key: "assists", build: (n) => `${n} عمل أسيست` },
+  { key: "def_con", build: (n) => `${n} قطع كورة` },
+  { key: "normal_saves", build: (n) => `${n} صد كورة` },
+  { key: "penalty_saves", build: (n) => `${n} صد ضربة جزاء` },
+  { key: "penalty_miss", build: (n) => `${n} ضيع ضربة جزاء` },
+  { key: "own_goal", build: (n) => `${n} جاب هدف عكسي` },
+  { key: "goal_cons", build: (n) => `${n} استقبل هدف` },
+];
+
 export default function AudioRecorder({
   players,
   numbers,
@@ -63,6 +77,7 @@ export default function AudioRecorder({
   onRecordingStart,
   onUndoEvents,
   resetSignal,
+  demoSamples,
 }: AudioRecorderProps) {
   const hasSpeechSupport =
     typeof window !== "undefined" &&
@@ -72,6 +87,8 @@ export default function AudioRecorder({
   const [activeOperations, setActiveOperations] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [manualText, setManualText] = useState("");
+  // Demo lineup only: which player's samples are on screen.
+  const [demoSamplePlayer, setDemoSamplePlayer] = useState("");
   type CaptureStatus = "pending" | "processing" | "done" | "unknown" | "error" | "undone";
   interface CaptureItem {
     id: string;
@@ -107,6 +124,18 @@ export default function AudioRecorder({
   const silenceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [transcribing, setTranscribing] = useState(false);
   const autoFlushTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  // Keep the demo sample picker pointing at a player that is actually on the pitch.
+  useEffect(() => {
+    if (!demoSamples) return;
+    if (players.length === 0) {
+      if (demoSamplePlayer !== "") setDemoSamplePlayer("");
+      return;
+    }
+    if (!demoSamplePlayer || !players.includes(demoSamplePlayer)) {
+      setDemoSamplePlayer(players[0]);
+    }
+  }, [demoSamples, players.join("|"), demoSamplePlayer]);
 
   useEffect(() => {
     if (resetSignal === undefined) return;
@@ -687,6 +716,17 @@ export default function AudioRecorder({
     await submitTextToAi(textVal);
   };
 
+  // One click on an example sends it straight away, so several can be fired back to back.
+  const sendSamplePhrase = (phrase: string) => {
+    const textVal = phrase.trim();
+    if (!textVal) return;
+    try {
+      onRecordingStart?.();
+    } catch {}
+    setManualText("");
+    void submitTextToAi(textVal);
+  };
+
   const handleSaveEditedTranscript = async () => {
     if (!editedTranscript.trim()) return;
     const nextText = editedTranscript.trim();
@@ -892,19 +932,66 @@ export default function AudioRecorder({
       </form>
 
       {/* Subtle Quick Hint Strip */}
-      <div className="mt-2.5 flex flex-wrap items-center gap-2 text-[11px] text-slate-500 font-bold">
-        <span>أمثلة سريعة:</span>
-        {QUICK_SAMPLE_PHRASES.map((phrase) => (
-          <button
-            key={phrase}
-            type="button"
-            onClick={() => setManualText(phrase)}
-            className="px-2.5 py-1 rounded-lg bg-[#F3F4F8] hover:bg-[#DCFCE7] hover:text-[#052E16] border border-slate-200 transition-colors cursor-pointer"
-          >
-            {phrase}
-          </button>
-        ))}
-      </div>
+      {demoSamples && players.length > 0 ? (
+        <div
+          className="mt-2.5 rounded-2xl border border-slate-200 bg-[#F8FAFC] p-2.5"
+          id="demo-sample-phrases"
+        >
+          <div className="flex items-center justify-between gap-2 mb-2">
+            <span className="text-[11px] font-black text-slate-700">
+              أمثلة على التشكيلة التجريبية
+            </span>
+            <span className="text-[10px] font-bold text-slate-400 shrink-0">
+              {players.length} لاعب × {DEMO_STAT_SAMPLES.length} إحصائية
+            </span>
+          </div>
+          <div className="flex flex-wrap gap-1.5" id="demo-sample-players">
+            {players.map((name) => (
+              <button
+                key={name}
+                type="button"
+                onClick={() => setDemoSamplePlayer(name)}
+                className={`shrink-0 px-2.5 py-1 rounded-lg text-[11px] font-black border transition-colors cursor-pointer ${
+                  demoSamplePlayer === name
+                    ? "bg-[#0F172A] text-white border-[#0F172A]"
+                    : "bg-white text-slate-700 border-slate-200 hover:bg-[#DCFCE7]"
+                }`}
+              >
+                {name}
+              </button>
+            ))}
+          </div>
+          <div className="flex flex-wrap gap-1.5 mt-1.5" id="demo-sample-phrases-list">
+            {DEMO_STAT_SAMPLES.map((sample) => {
+              const phrase = sample.build(demoSamplePlayer || players[0]);
+              return (
+                <button
+                  key={sample.key}
+                  type="button"
+                  onClick={() => sendSamplePhrase(phrase)}
+                  className="px-2.5 py-1 rounded-lg bg-white hover:bg-[#DCFCE7] hover:text-[#052E16] border border-slate-200 text-[11px] font-bold text-slate-700 transition-colors cursor-pointer"
+                >
+                  {phrase}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      ) : (
+        <div className="mt-2.5 flex flex-wrap items-center gap-2 text-[11px] text-slate-500 font-bold">
+          <span>أمثلة سريعة:</span>
+          {QUICK_SAMPLE_PHRASES.map((phrase) => (
+            <button
+              key={phrase}
+              type="button"
+              onClick={() => sendSamplePhrase(phrase)}
+              className="px-2.5 py-1 rounded-lg bg-[#F3F4F8] hover:bg-[#DCFCE7] hover:text-[#052E16] border border-slate-200 transition-colors cursor-pointer"
+            >
+              {phrase}
+            </button>
+          ))}
+        </div>
+      )}
 
       {/* Capture log: every sentence stays visible, analysed one by one */}
       {captureLog.length > 0 && (
