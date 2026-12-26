@@ -391,7 +391,8 @@ export function localGenerateMatchInsightsDual(
 // The API key comes from the SOVEREIGN_API_KEY environment variable only.
 
 const DEFAULT_BASE_URL = "https://backend.sovereigneg.com/v1";
-const DEFAULT_MODEL = "SovereignEG/Qwen3.8-27B-FP8";
+const DEFAULT_MODEL = "deepseek-v4-flash";
+const DEFAULT_MODEL_2 = "SovereignEG/Qwen3.8-27B-FP8";
 
 export class SovereignError extends Error {
   status: number;
@@ -407,6 +408,12 @@ export function getSovereignConfig() {
     apiKey: (process.env.SOVEREIGN_API_KEY || "").trim(),
     baseUrl: (process.env.SOVEREIGN_BASE_URL || DEFAULT_BASE_URL).trim().replace(/\/+$/, ""),
     model: (process.env.SOVEREIGN_MODEL || DEFAULT_MODEL).trim(),
+    // Ordered model chain: the accurate fast model first, then the one the daily
+    // allowance covers for free, then Gemini (see below).
+    modelChain: [
+      (process.env.SOVEREIGN_MODEL || DEFAULT_MODEL).trim(),
+      (process.env.SOVEREIGN_MODEL_2 || DEFAULT_MODEL_2).trim(),
+    ].filter((m, i, a) => Boolean(m) && a.indexOf(m) === i),
   };
 }
 
@@ -678,11 +685,12 @@ function aiErrorCode(err: any): number {
 
 export function healthPayload() {
   const gemini = getGeminiConfig();
-  const { model, baseUrl, apiKey } = getSovereignConfig();
+  const { model, modelChain, baseUrl, apiKey } = getSovereignConfig();
   return {
     status: "ok",
     ai: "sovereigneg",
     model,
+    modelChain,
     baseUrl,
     keyConfigured: Boolean(apiKey),
     fallback: {

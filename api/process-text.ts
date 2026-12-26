@@ -4,6 +4,70 @@
 // The AI chain has to finish inside this window: 3 keys x 13s + Gemini 10s = 49s.
 export const config = { maxDuration: 60 };
 
+// ---- server/textlog.ts (inlined: Vercel does not bundle relative imports) ----
+// Durable log of every sentence that reaches the text-processing path.
+// One small JSON object per request, written as its own blob under a dated
+// prefix (textlog/YYYY-MM-DD/<ts>-<rand>.json), so a day's rows export in
+// order without read-modify-write races.
+// The write is fire-and-forget with a short timeout: logging must never slow
+// down or break a recording request.
+
+const BLOB_ENDPOINT = "https://blob.vercel-storage.com";
+const WRITE_TIMEOUT_MS = 1500;
+
+interface TextLogRow {
+  ts: string;
+  text: string;
+  players: string[];
+  numbers: number[] | null;
+  roster_size: number;
+  provider: "ai" | "gemini" | "none";
+  model: string;
+  ok: boolean;
+  chain_failed: boolean;
+  quota_exhausted: boolean;
+  latency_ms: number;
+  build: string;
+  response: any;
+}
+
+function blobLoggingEnabled(): boolean {
+  return Boolean((process.env.BLOB_READ_WRITE_TOKEN || "").trim());
+}
+
+/** Fire-and-forget: never awaited by the request path. */
+function logTextRequest(row: TextLogRow): void {
+  const token = (process.env.BLOB_READ_WRITE_TOKEN || "").trim();
+  if (!token) return;
+
+  const day = row.ts.slice(0, 10);
+  const name = `textlog/${day}/${Date.now()}-${Math.random().toString(36).slice(2, 8)}.json`;
+
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), WRITE_TIMEOUT_MS);
+    fetch(`${BLOB_ENDPOINT}/${name}`, {
+      method: "PUT",
+      headers: {
+        Authorization: `Bearer ${token}`,
+        "x-content-type": "application/json",
+        "x-add-random-suffix": "0",
+        "x-cache-control-max-age": "31536000",
+        "x-vercel-blob-access": "private",
+        "x-api-version": "7",
+      },
+      body: JSON.stringify(row),
+      signal: controller.signal,
+    })
+      .catch(() => {})
+      .finally(() => clearTimeout(timer));
+  } catch {
+    // never let logging break a request
+  }
+}
+
+// ---- end server/textlog.ts ----
+
 // Pure parsing / fallback helpers for راصد (no external AI calls).
 // Extracted from the original server.ts so both the dev server and the
 // Vercel serverless functions can share them.
@@ -397,7 +461,8 @@ export function localGenerateMatchInsightsDual(
 // The API key comes from the SOVEREIGN_API_KEY environment variable only.
 
 const DEFAULT_BASE_URL = "https://backend.sovereigneg.com/v1";
-const DEFAULT_MODEL = "SovereignEG/Qwen3.8-27B-FP8";
+const DEFAULT_MODEL = "deepseek-v4-flash";
+const DEFAULT_MODEL_2 = "SovereignEG/Qwen3.8-27B-FP8";
 
 export class SovereignError extends Error {
   status: number;
@@ -445,6 +510,12 @@ export function getSovereignConfig() {
     apiKey: (process.env.SOVEREIGN_API_KEY || "").trim(),
     baseUrl: (process.env.SOVEREIGN_BASE_URL || DEFAULT_BASE_URL).trim().replace(/\/+$/, ""),
     model: (process.env.SOVEREIGN_MODEL || DEFAULT_MODEL).trim(),
+    // Ordered model chain: the accurate fast model first, then the one the daily
+    // allowance covers for free, then Gemini (see below).
+    modelChain: [
+      (process.env.SOVEREIGN_MODEL || DEFAULT_MODEL).trim(),
+      (process.env.SOVEREIGN_MODEL_2 || DEFAULT_MODEL_2).trim(),
+    ].filter((m, i, a) => Boolean(m) && a.indexOf(m) === i),
   };
 }
 
@@ -483,8 +554,8 @@ export async function chatCompletion({
 }: ChatOptions): Promise<string> {
   const cfg = getSovereignConfig();
   const { baseUrl } = cfg;
-  const model = modelOverride || cfg.model;
   const keys = orderedKeys();
+  const models = modelOverride ? [modelOverride] : cfg.modelChain;
 
   if (!keys.length) {
     throw new SovereignError("SOVEREIGN_API_KEY is not set", 401);
@@ -492,6 +563,7 @@ export async function chatCompletion({
 
   let lastError: any = null;
 
+  for (const model of models) {
   for (const apiKey of keys) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -527,7 +599,7 @@ export async function chatCompletion({
         if (response.status === 401 || response.status === 402 || response.status === 429) {
           continue;
         }
-        throw err;
+        break; // hard failure on this model: try the next model in the chain
       }
 
       let data: any;
@@ -554,10 +626,11 @@ export async function chatCompletion({
       if (err instanceof SovereignError && (err.status === 401 || err.status === 402 || err.status === 429)) {
         continue;
       }
-      throw err;
+      break; // hard failure on this model: try the next model in the chain
     } finally {
       clearTimeout(timer);
     }
+  }
   }
 
   throw lastError || new SovereignError("SovereignEG unavailable", 502);
@@ -756,11 +829,12 @@ function aiErrorCode(err: any): number {
 
 export function healthPayload() {
   const gemini = getGeminiConfig();
-  const { model, baseUrl, apiKey } = getSovereignConfig();
+  const { model, modelChain, baseUrl, apiKey } = getSovereignConfig();
   return {
     status: "ok",
     ai: "sovereigneg",
     model,
+    modelChain,
     baseUrl,
     keyConfigured: Boolean(apiKey),
     fallback: {
@@ -785,6 +859,28 @@ export async function handleProcessText(body: any): Promise<HandlerResult> {
 
   const cleanText = text.trim();
   const analysisText = normalizeSpokenText(cleanText);
+
+  const startedAt = Date.now();
+  const sovereignModel = (process.env.SOVEREIGN_MODEL || "SovereignEG/Qwen3.8-27B-FP8").trim();
+  const geminiModel = (process.env.GEMINI_MODEL || "gemini-3.5-flash-lite").trim();
+  const build = (process.env.VERCEL_GIT_COMMIT_SHA || "dev").slice(0, 7);
+  const logRow = (json: any, answeredBy: "ai" | "gemini" | "none") => {
+    logTextRequest({
+      ts: new Date().toISOString(),
+      text: cleanText,
+      players: players as string[],
+      numbers: Array.isArray(numbers) ? numbers : null,
+      roster_size: players.length,
+      provider: answeredBy,
+      model: answeredBy === "gemini" ? geminiModel : sovereignModel,
+      ok: Boolean(json?.success) && Array.isArray(json?.events) && json.events.length > 0,
+      chain_failed: Boolean(json?.backendFailed),
+      quota_exhausted: Boolean(json?.quotaExhausted),
+      latency_ms: Date.now() - startedAt,
+      build,
+      response: json,
+    });
+  };
 
   // Benchmark-only: lets a guarded caller try another model without a redeploy.
   const benchModel =
@@ -812,32 +908,30 @@ export async function handleProcessText(body: any): Promise<HandlerResult> {
     } catch (err2: any) {
       const quota = [err, err2].some((e: any) => e?.status === 402 || e?.status === 429);
       if (quota) {
-        return {
-          status: 200,
-          json: {
-            transcription: cleanText,
-            success: false,
-            unmatchedName: "",
-            events: [],
-            quotaExhausted: true,
-            source: "none",
-          },
-        };
-      }
-      // Pure AI: if neither provider answered, nothing is recorded. The sentence stays
-      // unrecorded and the app shows the retry state, exactly like the quota case.
-      console.warn("[/api/process-text] both AI providers failed:", err2?.message);
-      return {
-        status: 200,
-        json: {
+        const quotaJson = {
           transcription: cleanText,
           success: false,
           unmatchedName: "",
           events: [],
-          backendFailed: true,
+          quotaExhausted: true,
           source: "none",
-        },
+        };
+        logRow(quotaJson, "none");
+        return { status: 200, json: quotaJson };
+      }
+      // Pure AI: if neither provider answered, nothing is recorded. The sentence stays
+      // unrecorded and the app shows the retry state, exactly like the quota case.
+      console.warn("[/api/process-text] both AI providers failed:", err2?.message);
+      const failedJson = {
+        transcription: cleanText,
+        success: false,
+        unmatchedName: "",
+        events: [],
+        backendFailed: true,
+        source: "none",
       };
+      logRow(failedJson, "none");
+      return { status: 200, json: failedJson };
     }
   }
 
@@ -859,25 +953,23 @@ export async function handleProcessText(body: any): Promise<HandlerResult> {
       const raw2 = await geminiChatCompletion({ ...prompt, timeoutMs: 10000 });
       const parsed2 = normalizeEventsJson(cleanAndParseJson(raw2), finalTranscript);
       if (parsed2.events.length > 0) {
-        return {
-          status: 200,
-          json: { ...parsed2, source: "gemini" },
-        };
+        const geminiJson = { ...parsed2, source: "gemini" };
+        logRow(geminiJson, "gemini");
+        return { status: 200, json: geminiJson };
       }
     } catch {
       // fall through to the local parser
     }
   }
 
-  return {
-    status: 200,
-    json: {
-      ...parsed,
-      transcription: finalTranscript,
-      source: provider,
-      ...(benchModel ? { bench: { model: benchModel, usage: lastChatUsage, raw: String(raw || "").slice(0, 700) } } : {}),
-    },
+  const finalJson = {
+    ...parsed,
+    transcription: finalTranscript,
+    source: provider,
+    ...(benchModel ? { bench: { model: benchModel, usage: lastChatUsage, raw: String(raw || "").slice(0, 700) } } : {}),
   };
+  logRow(finalJson, provider);
+  return { status: 200, json: finalJson };
 }
 
 /** Match stats -> summary, grill, tactical advice. */
