@@ -2,6 +2,7 @@ import React, { useMemo, useState } from "react";
 import { Search, Trophy, Target, Shield, Hand, Star, ArrowUpLeft } from "lucide-react";
 import { MatchHistoryItem, Player } from "../types";
 import { calculatePlayerLiveRating, getRatingColorClass } from "../utils/playerRatings";
+import { cleanSheetFor } from "../utils/cleanSheet";
 
 interface PlayersLeaderboardViewProps {
   matchHistory: MatchHistoryItem[];
@@ -56,8 +57,14 @@ export default function PlayersLeaderboardView({
       AggregatedPlayer & { ratingSum: number }
     >();
 
-    const ingestRoster = (roster: Player[], mvpName?: string | null) => {
-      roster.forEach((p) => {
+    const ingestRoster = (
+      rosterA: Player[],
+      rosterB: Player[],
+      mvpName?: string | null,
+      finished = true
+    ) => {
+      const ingestTeam = (roster: Player[]) =>
+        roster.forEach((p) => {
         const cleanName = (p.name || "").trim();
         if (!cleanName) return;
         const key = normalizeName(cleanName);
@@ -71,7 +78,6 @@ export default function PlayersLeaderboardView({
           own_goal: 0,
           goal_cons: 0,
           penalty_goal: 0,
-          clean_sheet: 0,
         };
         const matchRating = calculatePlayerLiveRating(p);
         const existing = map.get(key);
@@ -91,14 +97,8 @@ export default function PlayersLeaderboardView({
             own_goal: s.own_goal || 0,
             goal_cons: s.goal_cons || 0,
             penalty_goal: s.penalty_goal || 0,
-            // شباك نظيفة: ماسك ماتش مخدش فيه ولا جون
-            // العدّاد اليدوي في جدول الماتش هو الأساس، والقاعدة القديمة للباك كات
-            clean_sheets:
-              (s.clean_sheet || 0) > 0
-                ? s.clean_sheet || 0
-                : (s.normal_saves || 0) + (s.penalty_saves || 0) > 0 && (s.goal_cons || 0) === 0
-                ? 1
-                : 0,
+            // شباك نظيفة أوتوماتيك: حارس فريق خلّص الماتش من غير أهداف.
+            clean_sheets: cleanSheetFor(roster, p, finished),
             mvpCount: isMvp,
             ratingSum: matchRating,
             avgRating: matchRating,
@@ -114,25 +114,25 @@ export default function PlayersLeaderboardView({
           existing.own_goal += s.own_goal || 0;
           existing.goal_cons += s.goal_cons || 0;
           existing.penalty_goal += s.penalty_goal || 0;
-          if ((s.clean_sheet || 0) > 0) {
-            existing.clean_sheets += s.clean_sheet || 0;
-          } else if ((s.normal_saves || 0) + (s.penalty_saves || 0) > 0 && (s.goal_cons || 0) === 0) {
-            existing.clean_sheets += 1;
-          }
+          existing.clean_sheets += cleanSheetFor(roster, p, finished);
           existing.mvpCount += isMvp;
           existing.ratingSum += matchRating;
           existing.avgRating = Math.round((existing.ratingSum / existing.matches) * 10) / 10;
         }
-      });
+        });
+
+      ingestTeam(rosterA);
+      ingestTeam(rosterB);
     };
 
     matchHistory.forEach((m) => {
       const mvpName = m.aiInsightsSummary?.overallMvpName || m.mvp?.name || null;
-      ingestRoster([...(m.playersA || []), ...(m.playersB || [])], mvpName);
+      ingestRoster(m.playersA || [], m.playersB || [], mvpName, true);
     });
 
+    // الماتش الجارية مش خلصت: مفيش شباك نظيفة لحد دلوقتي.
     if (matchStatus === "active") {
-      ingestRoster([...livePlayersA, ...livePlayersB], null);
+      ingestRoster(livePlayersA, livePlayersB, null, false);
     }
 
     return Array.from(map.values()).map(({ ratingSum: _rs, ...rest }) => rest);

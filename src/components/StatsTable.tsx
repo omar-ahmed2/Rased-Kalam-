@@ -3,6 +3,7 @@ import { Plus, Minus, User, Shield, Download, Image as ImageIcon, ChevronLeft, X
 import { useState, useRef, useEffect } from "react";
 import { toPng } from "html-to-image";
 import { calculatePlayerLiveRating, getRatingColorClass } from "../utils/playerRatings";
+import { cleanSheetMap } from "../utils/cleanSheet";
 import { playGoalHorn, playStatClick } from "../utils/soundEffects";
 
 interface StatsTableProps {
@@ -19,6 +20,8 @@ interface StatsTableProps {
   iconColor?: string;
   startIndex?: number;
   collapseSignal?: number;
+  /** The match is over: شباك نظيفة بتبان وقتها بس، وطول الماتش بتفضل صفر. */
+  matchFinished?: boolean;
 }
 
 export default function StatsTable({
@@ -28,6 +31,7 @@ export default function StatsTable({
   teamSide = "A",
   startIndex = 1,
   collapseSignal,
+  matchFinished = false,
 }: StatsTableProps) {
   const cardRef = useRef<HTMLDivElement>(null);
   const [isImageExporting, setIsImageExporting] = useState(false);
@@ -80,8 +84,16 @@ export default function StatsTable({
     own_goal: { ar: "هدف عكسي", abbrev: "OWN", isNegative: true },
     goal_cons: { ar: "استقبل", abbrev: "GA", isNegative: true },
     penalty_goal: { ar: "جون من جزاء", abbrev: "PEN.G" },
-    clean_sheet: { ar: "شباك نظيفة", abbrev: "CS" },
   };
+
+  // شباك نظيفة: عمود مقروء بس، بيتحسب أوتوماتيك من الأهداف اللي دخلت على الفريق.
+  const cleanSheetMeta = { ar: "شباك نظيفة", abbrev: "CS" };
+  const cleanSheetValues = cleanSheetMap(players, matchFinished);
+  const cleanSheetTotal = players.reduce((sum, p) => sum + (cleanSheetValues[p.id] || 0), 0);
+  const valueOf = (player: Player, key: keyof PlayerStats | "clean_sheet") =>
+    key === "clean_sheet" ? cleanSheetValues[player.id] || 0 : player.stats?.[key] || 0;
+  const metaOf = (key: keyof PlayerStats | "clean_sheet"): { ar: string; abbrev: string; isNegative?: boolean } =>
+    key === "clean_sheet" ? { ...cleanSheetMeta, isNegative: false } : statMetadata[key];
 
   const calculateTotals = () => {
     const totals: PlayerStats = {
@@ -94,7 +106,6 @@ export default function StatsTable({
       own_goal: 0,
       goal_cons: 0,
       penalty_goal: 0,
-      clean_sheet: 0,
     };
 
     players.forEach((p) => {
@@ -152,15 +163,15 @@ export default function StatsTable({
       });
 
       const tName = (teamName || "الفريق").trim();
-      const statsKeys = Object.keys(statMetadata) as (keyof PlayerStats)[];
+      const statsKeys = [...(Object.keys(statMetadata) as (keyof PlayerStats)[]), "clean_sheet" as const];
 
       const tableRowsHtml = players
         .map((player, idx) => {
           const rating = calculatePlayerLiveRating(player).toFixed(1);
           const cellsHtml = statsKeys
             .map((statKey) => {
-              const val = player.stats?.[statKey] || 0;
-              const isNeg = statMetadata[statKey].isNegative;
+              const val = valueOf(player, statKey);
+              const isNeg = metaOf(statKey).isNegative;
               const activeColColor = isNeg ? "#B91C1C" : accentHex;
               return `
                 <td style="padding: 12px 6px; border-bottom: 1px solid #F1F5F9; text-align: center; font-family: 'JetBrains Mono', monospace; font-size: 14px; color: ${
@@ -193,7 +204,7 @@ export default function StatsTable({
         .map(
           (statKey) => `
           <th style="padding: 14px 6px; border-bottom: 2px solid #CBD5E1; color: #0F172A; font-size: 11px; font-weight: 900; text-align: center;">
-            ${statMetadata[statKey].ar}
+            ${metaOf(statKey).ar}
           </th>
         `
         )
@@ -201,7 +212,7 @@ export default function StatsTable({
 
       const totalsCellsHtml = statsKeys
         .map((statKey) => {
-          const tVal = totals[statKey] || 0;
+          const tVal = statKey === "clean_sheet" ? cleanSheetTotal : totals[statKey] || 0;
           return `
             <td style="padding: 14px 6px; text-align: center; font-family: 'JetBrains Mono', monospace; font-size: 15px; color: #FFFFFF; font-weight: 900; background-color: #0F172A;">
               ${tVal}
@@ -361,7 +372,7 @@ export default function StatsTable({
       p.stats.own_goal || 0,
       p.stats.goal_cons || 0,
       p.stats.penalty_goal || 0,
-      p.stats.clean_sheet || 0,
+      cleanSheetValues[p.id] || 0,
     ]);
 
     const teamTotals = calculateTotals();
@@ -377,7 +388,7 @@ export default function StatsTable({
       teamTotals.own_goal,
       teamTotals.goal_cons,
       teamTotals.penalty_goal,
-      teamTotals.clean_sheet,
+      cleanSheetTotal,
     ];
 
     const csvContent = [headers, ...rows, totalsRow]
@@ -594,6 +605,36 @@ export default function StatsTable({
                           </div>
                         );
                       })}
+
+                      {/* شباك نظيفة: مقروءة بس، مفيش أزرار */}
+                      {(() => {
+                        const csVal = cleanSheetValues[player.id] || 0;
+                        return (
+                          <div
+                            className={`rounded-xl border px-1 pt-1 pb-1.5 ${
+                              csVal > 0
+                                ? isTeamA
+                                  ? "bg-[#DCFCE7]/70 border-[#4ADE80]/70"
+                                  : "bg-[#DBEAFE]/70 border-[#60A5FA]/70"
+                                : "bg-white border-slate-200"
+                            }`}
+                            id={`player-clean-sheet-${player.id}`}
+                          >
+                            <div className="text-center text-[10px] font-black leading-tight mb-1 text-slate-700">
+                              {cleanSheetMeta.ar}
+                            </div>
+                            <div className="flex items-center justify-center h-7">
+                              <span
+                                className={`w-5 text-center font-mono font-black text-sm ${
+                                  csVal > 0 ? accentTextClass : "text-slate-400"
+                                }`}
+                              >
+                                {csVal}
+                              </span>
+                            </div>
+                          </div>
+                        );
+                      })()}
                     </div>
                   </div>
                 )}
@@ -646,6 +687,12 @@ export default function StatsTable({
                     </th>
                   );
                 })}
+                <th className="py-3 px-2 border-l border-slate-200 font-black text-slate-800" id="clean-sheet-header">
+                  <span className="block font-black text-[11px]">{cleanSheetMeta.ar}</span>
+                  <span className="block text-[9px] font-mono text-slate-400 mt-0.5">
+                    {cleanSheetMeta.abbrev}
+                  </span>
+                </th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
@@ -723,6 +770,29 @@ export default function StatsTable({
                         </td>
                       );
                     })}
+
+                    {/* شباك نظيفة: مقروءة بس، بتتحسب أوتوماتيك */}
+                    {(() => {
+                      const csVal = cleanSheetValues[player.id] || 0;
+                      return (
+                        <td
+                          className={`py-2 px-1 border-l border-slate-100 text-center ${
+                            csVal > 0 ? accentSoftBg : ""
+                          }`}
+                          id={`clean-sheet-cell-${player.id}`}
+                        >
+                          <div className="flex items-center justify-center h-7">
+                            <span
+                              className={`w-5 text-center font-mono font-black text-xs ${
+                                csVal > 0 ? accentTextClass : "text-slate-400"
+                              }`}
+                            >
+                              {csVal}
+                            </span>
+                          </div>
+                        </td>
+                      );
+                    })()}
                   </tr>
                 );
               })}
@@ -755,6 +825,17 @@ export default function StatsTable({
                     </td>
                   );
                 })}
+                <td
+                  className={`py-3 px-2 border-l border-white/10 text-center font-mono text-xs font-black ${
+                    cleanSheetTotal > 0
+                      ? isTeamA
+                        ? "text-[#4ADE80]"
+                        : "text-[#93C5FD]"
+                      : "text-slate-400"
+                  }`}
+                >
+                  {cleanSheetTotal}
+                </td>
               </tr>
             </tbody>
           </table>
