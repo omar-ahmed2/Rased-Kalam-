@@ -392,8 +392,18 @@ export default function AudioRecorder({
       clearTimeout(stopFlushTimerRef.current);
       stopFlushTimerRef.current = null;
     }
+    // Stopping mid-sentence used to leave the auto-flush timer armed with the same
+    // text, so the sentence went to the AI twice and the stat was counted twice.
+    // Cancel it and clear what it would have read.
+    if (autoFlushTimerRef.current) {
+      clearTimeout(autoFlushTimerRef.current);
+      autoFlushTimerRef.current = null;
+    }
 
     const captured = speechTranscriptRef.current.trim();
+    accumulatedFinalRef.current = "";
+    interimRef.current = "";
+    speechTranscriptRef.current = "";
     setLiveTranscript("");
     if (captured) {
       submitTextToAi(captured);
@@ -426,6 +436,10 @@ export default function AudioRecorder({
     } catch {}
     setError(null);
     setIsEditingLast(false);
+    if (autoFlushTimerRef.current) {
+      clearTimeout(autoFlushTimerRef.current);
+      autoFlushTimerRef.current = null;
+    }
     accumulatedFinalRef.current = "";
     interimRef.current = "";
     speechTranscriptRef.current = "";
