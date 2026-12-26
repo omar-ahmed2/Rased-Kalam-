@@ -87,8 +87,8 @@ export default function StatsTable({
   const cleanSheetMeta = { ar: "شباك نظيفة", abbrev: "CS" };
   const cleanSheetValues = cleanSheetMap(players);
   const cleanSheetTotal = players.reduce((sum, p) => sum + (cleanSheetValues[p.id] || 0), 0);
-  // على الشاشة والتصدير بتظهر صح/غلط، والجمع في صفحة النجوم بيفضل عدد.
-  const csLabel = (v: number) => (v > 0 ? "صح" : "غلط");
+  // على الشاشة والتصدير بتظهر ✅/❌، والجمع في صفحة النجوم بيفضل عدد.
+  const csLabel = (v: number) => (v > 0 ? "✅" : "❌");
   const valueOf = (player: Player, key: keyof PlayerStats | "clean_sheet") =>
     key === "clean_sheet" ? cleanSheetValues[player.id] || 0 : player.stats?.[key] || 0;
   const metaOf = (key: keyof PlayerStats | "clean_sheet"): { ar: string; abbrev: string; isNegative?: boolean } =>
@@ -624,11 +624,7 @@ export default function StatsTable({
                               {cleanSheetMeta.ar}
                             </div>
                             <div className="flex items-center justify-center h-7">
-                              <span
-                                className={`text-center font-black text-[11px] ${
-                                  csVal > 0 ? accentTextClass : "text-slate-400"
-                                }`}
-                              >
+                              <span className="text-center text-base leading-none">
                                 {csLabel(csVal)}
                               </span>
                             </div>
@@ -782,11 +778,7 @@ export default function StatsTable({
                           id={`clean-sheet-cell-${player.id}`}
                         >
                           <div className="flex items-center justify-center h-7">
-                            <span
-                              className={`text-center font-black text-[11px] ${
-                                csVal > 0 ? accentTextClass : "text-slate-400"
-                              }`}
-                            >
+                            <span className="text-center text-base leading-none">
                               {csLabel(csVal)}
                             </span>
                           </div>

@@ -1211,7 +1211,7 @@ export default function App() {
               return `<td style="padding: 10px 4px; border-bottom: 1px solid #F1F5F9; font-family: monospace; font-size: 14px; text-align: center; color: ${val > 0 ? accentHex : "#94A3B8"}; font-weight: ${val > 0 ? "800" : "500"};">${val}</td>`;
             })
             .join("") +
-            `<td style="padding: 10px 4px; border-bottom: 1px solid #F1F5F9; font-family: monospace; font-size: 14px; text-align: center; color: ${csVal > 0 ? accentHex : "#94A3B8"}; font-weight: ${csVal > 0 ? "800" : "500"};">${csVal > 0 ? "صح" : "غلط"}</td>`;
+            `<td style="padding: 10px 4px; border-bottom: 1px solid #F1F5F9; font-family: monospace; font-size: 14px; text-align: center; color: ${csVal > 0 ? accentHex : "#94A3B8"}; font-weight: ${csVal > 0 ? "800" : "500"};">${csVal > 0 ? "✅" : "❌"}</td>`;
           return `
             <tr style="background-color: ${idx % 2 === 0 ? "#F8FAFC" : "#FFFFFF"};">
               <td style="padding: 10px 4px; border-bottom: 1px solid #F1F5F9; text-align: center; color: #64748B; font-size: 12px;">${idx + startIndex}</td>
@@ -1245,7 +1245,7 @@ export default function App() {
             `<td style="padding: 10px 4px; text-align: center; font-family: monospace; font-size: 14px; font-weight: 900; color: ${accentHex};">${totals[key] || 0}</td>`
         )
         .join("") +
-        `<td style="padding: 10px 4px; text-align: center; font-family: monospace; font-size: 14px; font-weight: 900; color: ${accentHex};">${cleanSheets > 0 ? "صح" : "غلط"}</td>`;
+        `<td style="padding: 10px 4px; text-align: center; font-family: monospace; font-size: 14px; font-weight: 900; color: ${accentHex};">${cleanSheets > 0 ? "✅" : "❌"}</td>`;
       return `
         <tr style="background-color: #F1F5F9; font-weight: 900;">
           <td style="padding: 10px 4px; text-align: center; font-family: monospace; color: ${accentHex};">∑</td>
