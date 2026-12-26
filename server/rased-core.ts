@@ -6,6 +6,7 @@ import {
   cleanAndParseJson,
   localGenerateMatchInsightsDual,
 } from "./parsers";
+import { logTextRequest } from "./textlog";
 
 const STAT_KEYS =
   "goals, assists, def_con, normal_saves, penalty_saves, penalty_miss, own_goal, goal_cons";
@@ -149,6 +150,28 @@ export async function handleProcessText(body: any): Promise<HandlerResult> {
   const cleanText = text.trim();
   const analysisText = normalizeSpokenText(cleanText);
 
+  const startedAt = Date.now();
+  const sovereignModel = (process.env.SOVEREIGN_MODEL || "SovereignEG/Qwen3.8-27B-FP8").trim();
+  const geminiModel = (process.env.GEMINI_MODEL || "gemini-3.5-flash-lite").trim();
+  const build = (process.env.VERCEL_GIT_COMMIT_SHA || "dev").slice(0, 7);
+  const logRow = (json: any, answeredBy: "ai" | "gemini" | "none") => {
+    logTextRequest({
+      ts: new Date().toISOString(),
+      text: cleanText,
+      players: players as string[],
+      numbers: Array.isArray(numbers) ? numbers : null,
+      roster_size: players.length,
+      provider: answeredBy,
+      model: answeredBy === "gemini" ? geminiModel : sovereignModel,
+      ok: Boolean(json?.success) && Array.isArray(json?.events) && json.events.length > 0,
+      chain_failed: Boolean(json?.backendFailed),
+      quota_exhausted: Boolean(json?.quotaExhausted),
+      latency_ms: Date.now() - startedAt,
+      build,
+      response: json,
+    });
+  };
+
   // Benchmark-only: lets a guarded caller try another model without a redeploy.
   const benchModel =
     process.env.BENCH_KEY && body?.benchKey === process.env.BENCH_KEY
@@ -175,32 +198,30 @@ export async function handleProcessText(body: any): Promise<HandlerResult> {
     } catch (err2: any) {
       const quota = [err, err2].some((e: any) => e?.status === 402 || e?.status === 429);
       if (quota) {
-        return {
-          status: 200,
-          json: {
-            transcription: cleanText,
-            success: false,
-            unmatchedName: "",
-            events: [],
-            quotaExhausted: true,
-            source: "none",
-          },
-        };
-      }
-      // Pure AI: if neither provider answered, nothing is recorded. The sentence stays
-      // unrecorded and the app shows the retry state, exactly like the quota case.
-      console.warn("[/api/process-text] both AI providers failed:", err2?.message);
-      return {
-        status: 200,
-        json: {
+        const quotaJson = {
           transcription: cleanText,
           success: false,
           unmatchedName: "",
           events: [],
-          backendFailed: true,
+          quotaExhausted: true,
           source: "none",
-        },
+        };
+        logRow(quotaJson, "none");
+        return { status: 200, json: quotaJson };
+      }
+      // Pure AI: if neither provider answered, nothing is recorded. The sentence stays
+      // unrecorded and the app shows the retry state, exactly like the quota case.
+      console.warn("[/api/process-text] both AI providers failed:", err2?.message);
+      const failedJson = {
+        transcription: cleanText,
+        success: false,
+        unmatchedName: "",
+        events: [],
+        backendFailed: true,
+        source: "none",
       };
+      logRow(failedJson, "none");
+      return { status: 200, json: failedJson };
     }
   }
 
@@ -222,25 +243,23 @@ export async function handleProcessText(body: any): Promise<HandlerResult> {
       const raw2 = await geminiChatCompletion({ ...prompt, timeoutMs: 10000 });
       const parsed2 = normalizeEventsJson(cleanAndParseJson(raw2), finalTranscript);
       if (parsed2.events.length > 0) {
-        return {
-          status: 200,
-          json: { ...parsed2, source: "gemini" },
-        };
+        const geminiJson = { ...parsed2, source: "gemini" };
+        logRow(geminiJson, "gemini");
+        return { status: 200, json: geminiJson };
       }
     } catch {
       // fall through to the local parser
     }
   }
 
-  return {
-    status: 200,
-    json: {
-      ...parsed,
-      transcription: finalTranscript,
-      source: provider,
-      ...(benchModel ? { bench: { model: benchModel, usage: lastChatUsage, raw: String(raw || "").slice(0, 700) } } : {}),
-    },
+  const finalJson = {
+    ...parsed,
+    transcription: finalTranscript,
+    source: provider,
+    ...(benchModel ? { bench: { model: benchModel, usage: lastChatUsage, raw: String(raw || "").slice(0, 700) } } : {}),
   };
+  logRow(finalJson, provider);
+  return { status: 200, json: finalJson };
 }
 
 /** Match stats -> summary, grill, tactical advice. */
