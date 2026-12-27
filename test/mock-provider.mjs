@@ -55,7 +55,7 @@ const server = http.createServer(async (req, res) => {
   const isPrimaryModel = model.startsWith("deepseek");
 
   if (isGemini) {
-    if (scenario === "s7_gemini_rescue" || scenario === "s1_healthy") {
+    if (scenario === "s7_gemini_rescue" || scenario === "s1_healthy" || scenario === "s10_single_key_401") {
       res.writeHead(200, { "Content-Type": "application/json" });
       res.end(JSON.stringify({ candidates: [{ content: { parts: [{ text: GOOD_EVENTS }] } }] }));
       return;
@@ -93,6 +93,10 @@ const server = http.createServer(async (req, res) => {
 
     case "s8_empty_completion":
       return isPrimaryModel ? chatOk(res, "") : chatOk(res, GOOD_EVENTS);
+
+    case "s10_single_key_401":
+      // One key only, and it is revoked: both models fail on it, Gemini must answer.
+      return fail(res, 401, "revoked key");
 
     case "s9_insights_chain":
       // Qwen answers first for insights; deepseek would too, but must not be reached.

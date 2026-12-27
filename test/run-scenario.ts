@@ -5,7 +5,9 @@ const scenario = process.argv[2] || "s1_healthy";
 const PORT = process.env.MOCK_PORT || "4599";
 
 process.env.SOVEREIGN_API_KEY = "key-one";
-process.env.SOVEREIGN_API_KEY_2 = "key-two";
+// s10 models a deployment with a single key (no spare to rotate to).
+if (scenario === "s10_single_key_401") delete process.env.SOVEREIGN_API_KEY_2;
+else process.env.SOVEREIGN_API_KEY_2 = "key-two";
 delete process.env.SOVEREIGN_API_KEY_3;
 process.env.SOVEREIGN_BASE_URL = `http://127.0.0.1:${PORT}/${scenario}/v1`;
 process.env.SOVEREIGN_MODEL = "deepseek-v4-flash";
